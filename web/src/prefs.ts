@@ -105,6 +105,7 @@ export const rpm = (v: number) => `${Math.round(v).toLocaleString()} RPM`;
 export const watts = (v: number) => `${v > 0 && v < 9.95 ? v.toFixed(1) : Math.round(v)} W`;
 export const mhz = (v: number) => `${Math.round(v).toLocaleString()} MHz`;
 export const ms = (v: number) => `${v > 0 && v < 10 ? v.toFixed(1) : Math.round(v)} ms`;
+export const count = (v: number) => Math.round(v).toLocaleString();
 export const clock = (t: number) =>
   new Date(t).toLocaleTimeString(undefined, active.clock === "auto" ? {} : { hour12: active.clock === "12" });
 export function duration(s: number) {

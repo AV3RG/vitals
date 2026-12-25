@@ -49,6 +49,9 @@ pub struct Point {
     /// Busy percent of each thread, rounded to keep 15 minutes of history small.
     pub threads: Vec<u8>,
     pub load1: f64,
+    /// Kernel threads count as processes here, as they do in `Sampler::procs`.
+    pub proc_total: Option<u32>,
+    pub thread_total: Option<u32>,
     pub mem_used: u64,
     pub swap_used: u64,
     pub swap_in: f64,
@@ -283,6 +286,16 @@ pub fn cpu_pct(a: &[u64; 8], b: &[u64; 8]) -> (f64, f64, f64, f64) {
         p(d[2] + d[5] + d[6]),
         p(d[4]),
     )
+}
+
+/// Only lists the names, so it is cheap enough for every tick, unlike a full scan.
+fn count_procs(proc: &Path) -> Option<u32> {
+    let pid = |e: &fs::DirEntry| e.file_name().to_str().is_some_and(|n| n.parse::<u32>().is_ok());
+    Some(fs::read_dir(proc).ok()?.flatten().filter(pid).count() as u32)
+}
+/// The fourth field of /proc/loadavg is running/total, and counts threads, not processes.
+fn parse_threads(loadavg: &str) -> Option<u32> {
+    loadavg.split_whitespace().nth(3)?.split_once('/')?.1.parse().ok()
 }
 
 /// One read of /proc/net/dev covers every interface. Loopback is left out.
@@ -523,11 +536,9 @@ impl Sampler {
             })
             .collect();
         let m = |k: &str| mem.get(k).copied().unwrap_or(0);
+        let loadavg = read("/proc/loadavg").unwrap_or_default();
         let mut load = [0.0; 3];
-        for (slot, v) in load
-            .iter_mut()
-            .zip(read("/proc/loadavg").unwrap_or_default().split_whitespace())
-        {
+        for (slot, v) in load.iter_mut().zip(loadavg.split_whitespace()) {
             *slot = v.parse().unwrap_or(0.0);
         }
         let psi = |k: &str| parse_psi(&read(format!("/proc/pressure/{k}")).unwrap_or_default());
@@ -549,6 +560,8 @@ impl Sampler {
             iowait,
             threads: pct.iter().skip(1).map(|p| p.0.round() as u8).collect(),
             load1: load[0],
+            proc_total: count_procs(Path::new("/proc")),
+            thread_total: parse_threads(&loadavg),
             mem_used: m("MemTotal").saturating_sub(m("MemAvailable")),
             swap_used: m("SwapTotal").saturating_sub(m("SwapFree")),
             swap_in: rate(old.swap_in, cur.swap_in),
@@ -915,6 +928,24 @@ mod tests {
             "some avg10=1.50 avg60=2.00 avg300=0 total=1\nfull avg10=0.1 avg60=0.25 avg300=0 total=1",
         );
         assert_eq!((p.some10, p.some60, p.full60), (1.5, 2.0, 0.25));
+    }
+    #[test]
+    fn loadavg_threads() {
+        assert_eq!(parse_threads("0.50 0.40 0.30 3/1234 56789"), Some(1234));
+        assert_eq!(parse_threads("0.50 0.40 0.30"), None);
+        assert_eq!(parse_threads(""), None);
+    }
+    #[test]
+    fn only_numeric_entries_are_processes() {
+        let root = std::env::temp_dir().join(format!("vitals-proc-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for name in ["1", "42", "4194304", "self", "sys", "3a"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let found = count_procs(&root);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, Some(3));
+        assert_eq!(count_procs(&root), None);
     }
     #[test]
     fn net_dev_fields() {

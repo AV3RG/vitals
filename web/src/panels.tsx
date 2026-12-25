@@ -3,7 +3,7 @@ import { type ReactNode, useMemo } from "react";
 import { ProcessCountsPanel } from "./ProcessCounts";
 import { Meter, type Series, SmallCharts, TimeChart } from "./charts";
 import { type Gpu, type Iface, type Point, type Proc, type Snapshot, diagnose, ifaceRate, nameSensors } from "./data";
-import { type Prefs, type SetPrefs, bytes, duration, memBase, mhz, ms, netRate, pct, procCpu, rate, rpm, temp, watts } from "./prefs";
+import { type Prefs, type SetPrefs, bytes, count, duration, memBase, mhz, ms, netRate, pct, procCpu, rate, rpm, showKernel, temp, watts } from "./prefs";
 import { Link, type Page } from "./router";
 
 export interface ViewProps { snap: Snapshot; points: Point[]; procs: Proc[] | null; minutes: number }
@@ -37,6 +37,9 @@ const PRESSURE: Series[] = [
 ];
 const [CPU_STALL, MEM_STALL, DISK_STALL] = PRESSURE.map((s) => [{ ...s, label: "Stalled" }]);
 const LATENCY: Series[] = [{ label: "Average wait", slot: 1, get: (p) => p.disk_wait_ms }];
+// Separate graphs: there are several times more threads, which would flatten the process line.
+const PROCESSES: Series[] = [{ label: "Processes", slot: 1, get: (p) => p.proc_total }];
+const PROC_THREADS: Series[] = [{ label: "Threads", slot: 1, get: (p) => p.thread_total }];
 function Stat({ to, label, value, sub }: { to: Page; label: string; value: string; sub: string }) {
   return <Link to={to}><span>{label}</span><strong>{value}</strong><span>{sub}</span></Link>;
 }
@@ -354,6 +357,7 @@ export const PANELS: Record<string, Panel> = {
   "top-memory": { name: "Top applications by memory", w: 6, h: 21, minW: 4, minH: 8, render: (v) => <TopApps title="Top applications by memory" procs={v.procs} by={byMemory} /> },
   "top-disk": { name: "Top applications by disk", w: 6, h: 21, minW: 4, minH: 8, render: (v) => <TopApps title="Top applications by disk" procs={v.procs} by={byDisk} /> },
   "process-counts": { name: "Process counts", w: 4, h: 17, minW: 2, minH: 5, render: (v) => <ProcessCountsPanel procs={v.procs} /> },
+  "process-history": chart("Processes over time", (v) => <TimeChart {...chartOf(v)} to="processes" title="Processes over time" series={PROCESSES} format={count} floor={10} note={showKernel() ? undefined : "Includes kernel threads."} />),
   threads: { name: "Usage by thread", w: 12, h: 26, minW: 4, minH: 8, render: (v) => <Threads {...v} /> },
   "sensor-charts": { name: "Temperature by sensor", w: 12, h: 21, minW: 4, minH: 9, has: (s) => s.temps.length > 0, render: (v) => <SensorCharts {...v} /> },
   sensors: { name: "Temperature sensors", w: 4, h: 14, minW: 2, minH: 5, has: (s) => s.temps.length > 0, render: (v) => <Sensors snap={v.snap} /> },
@@ -425,6 +429,16 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
       return snap.gpus.length
         ? snap.gpus.map((g) => <GpuDetail key={g.id} gpu={g} points={points} minutes={v.minutes} />)
         : <p className="empty">Nothing to show. No GPU was found on this machine.</p>;
+    case "processes":
+      return (
+        <>
+          <div className="panels two short">
+            <TimeChart {...chart} title="Processes over time" series={PROCESSES} format={count} floor={10} />
+            <TimeChart {...chart} title="Threads over time" series={PROC_THREADS} format={count} floor={10} />
+          </div>
+          {!prefs.procKernel && <p className="dim">The graphs include kernel threads, which are hidden from the counts and list below.</p>}
+        </>
+      );
     default:
       return null;
   }
