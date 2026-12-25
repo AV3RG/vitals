@@ -150,12 +150,15 @@ h2 a { color: inherit; }
 .small .area { fill: currentColor; opacity: 0.12; }
 .stack { display: grid; gap: 12px; align-content: start; }
 
-.toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .search { flex: 0 1 380px; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 10px; height: 28px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
 .search:focus-within { border-color: var(--accent-ink); }
 .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; }
 .search input::placeholder { color: var(--muted); opacity: 1; }
 kbd { color: var(--muted); padding: 0 6px; font: inherit; }
+.spark { display: block; width: 100%; height: 18px; overflow: visible; color: var(--series-1); border-bottom: 1px solid var(--line); }
+.spark .line { vector-effect: non-scaling-stroke; }
+.spark .area { fill: currentColor; opacity: 0.12; }
 table { width: 100%; border-collapse: collapse; }
 td, th { padding: var(--row) 10px; border-bottom: 1px solid var(--line); text-align: left; }
 td:first-child, th:first-child { padding-left: 0; }
@@ -172,6 +175,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .table-panel tbody tr:hover, tr[aria-selected="true"] { background: var(--hover); }
 table.procs { table-layout: fixed; }
 .procs th.n { width: 96px; }
+.procs th.history { width: calc(11em + 20px); }
+.procs :is(th, td).history { padding-left: 20px; white-space: nowrap; }
 .procs.with-command th.name { width: 230px; }
 .with-command td.name, td.cmd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .procs td.name { overflow-wrap: anywhere; }
@@ -191,6 +196,10 @@ tr.click { cursor: pointer; }
 .drawer .link { text-align: right; overflow-wrap: anywhere; color: var(--accent-ink); }
 .drawer .link:hover { text-decoration: underline; }
 .drawer .note { margin-top: 10px; }
+.drawer .panel { padding: 0; border: 0; background: none; margin-top: 16px; }
+.drawer .panel > header { margin-bottom: 6px; }
+.drawer .plot { height: 110px; }
+.drawer .graph-note { margin: 16px 0 -8px; }
 code { display: block; font: 0.92em/1.5 var(--mono); overflow-wrap: anywhere; }
 
 @media (max-width: 1100px) {

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { KEEP_MS, ProcHistory } from "./history";
 import { type Prefs, bytes, pct, temp } from "./prefs";
 
 export interface Point {
@@ -30,11 +31,9 @@ export interface Snapshot {
 export interface Proc {
   pid: number; ppid: number; name: string; cmd: string; cwd: string | null; user: string;
   state: string; cpu: number; rss: number; swap: number; threads: number; nice: number;
-  read: number | null; write: number | null; age: number;
+  read: number | null; write: number | null; age: number; start: number;
 }
 export type Status = "connecting" | "live" | "lost" | "paused";
-
-const KEEP_MS = 15 * 60_000;
 
 /** `every` is seconds between screen updates; samples in between are kept, not lost. */
 export function useLive(paused: boolean, every: number) {
@@ -42,6 +41,8 @@ export function useLive(paused: boolean, every: number) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [procs, setProcs] = useState<Proc[] | null>(null);
   const [status, setStatus] = useState<Status>("connecting");
+  // Changed in place; views read it again whenever `procs` changes.
+  const [history] = useState(() => new ProcHistory());
 
   useEffect(() => {
     if (paused) {
@@ -89,9 +90,11 @@ export function useLive(paused: boolean, every: number) {
         setSnap(m.snap);
       });
       source.addEventListener("procs", (e) => {
+        const list = JSON.parse(e.data) as Proc[];
+        history.record(list, Date.now());
         if (!due(drawnProcs)) return;
         drawnProcs = Date.now();
-        setProcs(JSON.parse(e.data));
+        setProcs(list);
       });
     };
     const close = () => { source?.close(); source = null; };
@@ -113,9 +116,9 @@ export function useLive(paused: boolean, every: number) {
       document.removeEventListener("visibilitychange", visibility);
       close();
     };
-  }, [paused, every]);
+  }, [paused, every, history]);
 
-  return { points, snap, procs, status };
+  return { points, snap, procs, history, status };
 }
 
 const CHIPS: [RegExp, string][] = [
