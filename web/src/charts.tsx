@@ -3,7 +3,11 @@ import type { Point } from "./data";
 import { clock, fillMode } from "./prefs";
 import { Link, type Page } from "./router";
 
-export interface Series { label: string; slot: 1 | 2 | 3; get: (p: Point) => number | null | undefined }
+export interface Series {
+  label: string; slot: 1 | 2 | 3; get: (p: Point) => number | null | undefined;
+  /** Shown in place of the current value when there is none. */
+  none?: string;
+}
 interface ChartProps {
   title: string;
   hint?: string;
@@ -129,9 +133,10 @@ export const TimeChart = memo(function TimeChart(props: ChartProps) {
               <text className="tick" x={width - RIGHT} y={H - 5} textAnchor="end">Now</text>
               {series.map((s) => {
                 const d = linePath(plotted, s.get, x, y, gap);
+                const whole = plotted.length > 1 && s.get(plotted[0]) != null && s.get(plotted[plotted.length - 1]) != null && !d.slice(1).includes("M");
                 return (
                   <g key={s.label} style={{ color: `var(--series-${s.slot})` }}>
-                    {(fillMode() === "always" || (fillMode() === "auto" && series.length === 1)) && plotted.length > 1 && !d.slice(1).includes("M") && (
+                    {(fillMode() === "always" || (fillMode() === "auto" && series.length === 1)) && whole && (
                       <path d={`${d}L${x(end)} ${y(0)}L${x(plotted[0].t)} ${y(0)}Z`} fill="currentColor" opacity={0.1} />
                     )}
                     <path d={d} className="line" />
@@ -166,7 +171,7 @@ export const TimeChart = memo(function TimeChart(props: ChartProps) {
         {series.map((s) => (
           <li key={s.label}>
             <i style={{ background: `var(--series-${s.slot})` }} />
-            {s.label} <b>{latest && s.get(latest) != null ? format(s.get(latest)!) : "–"}</b>
+            {s.label} <b>{latest && s.get(latest) != null ? format(s.get(latest)!) : s.none ?? "–"}</b>
           </li>
         ))}
       </ul>

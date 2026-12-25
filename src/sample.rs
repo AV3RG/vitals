@@ -60,9 +60,19 @@ pub struct Point {
     /// Keyed by sensor id, since sensors come and go as a GPU sleeps and wakes.
     pub temps: BTreeMap<String, f64>,
     pub fans: Vec<u32>,
+    /// Keyed by GPU id. A sleeping GPU has no entry, so its graphs show a gap.
+    pub gpus: BTreeMap<String, GpuPoint>,
     pub psi_cpu: f64,
     pub psi_mem: f64,
     pub psi_io: f64,
+}
+
+#[derive(Clone, Serialize, Default)]
+pub struct GpuPoint {
+    pub busy: Option<f64>,
+    pub vram: Option<u64>,
+    pub watts: Option<f64>,
+    pub temp: Option<f64>,
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -86,13 +96,27 @@ pub struct Mount {
     pub total: u64,
     pub used: u64,
 }
-#[derive(Clone, Serialize)]
+/// None means the driver doesn't report it, or the GPU is asleep.
+#[derive(Clone, Serialize, Default, Debug, PartialEq)]
 pub struct Gpu {
+    /// PCI address, which stays the same across reboots.
+    pub id: String,
     pub name: String,
+    /// Whether the driver is one that reports load; known even while asleep.
+    pub supported: bool,
     pub asleep: bool,
     pub busy: Option<f64>,
     pub vram_used: Option<u64>,
     pub vram_total: Option<u64>,
+    /// System memory the GPU can borrow.
+    pub gtt_used: Option<u64>,
+    pub gtt_total: Option<u64>,
+    pub watts: Option<f64>,
+    pub core_mhz: Option<f64>,
+    pub mem_mhz: Option<f64>,
+    pub temp: Option<f64>,
+    pub temp_hotspot: Option<f64>,
+    pub temp_mem: Option<f64>,
 }
 #[derive(Clone, Serialize)]
 pub struct Battery {
@@ -259,6 +283,7 @@ pub struct Sampler {
     kernel: String,
     cpu_model: String,
     max_mhz: f64,
+    gpu_names: HashMap<String, String>,
 }
 
 impl Sampler {
@@ -293,6 +318,7 @@ impl Sampler {
             max_mhz: num::<f64>("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
                 .unwrap_or(0.0)
                 / 1000.0,
+            gpu_names: HashMap::new(),
         }
     }
 
@@ -378,6 +404,7 @@ impl Sampler {
             .find(|s| matches!(s.chip.as_str(), "k10temp" | "zenpower" | "coretemp"))
             .or_else(|| temps.iter().find(|s| s.chip == "acpitz"))
             .map(|s| s.value);
+        let gpus = gpus(Path::new("/sys/class/drm"), &temps, &mut self.gpu_names);
         let ncpu = cur.cpu.len().saturating_sub(1);
 
         let point = Point {
@@ -408,6 +435,7 @@ impl Sampler {
             cpu_temp,
             temps: temps.iter().map(|s| (s.id.clone(), s.value)).collect(),
             fans: fans.iter().map(|f| f.value as u32).collect(),
+            gpus: gpus.iter().filter(|g| !g.asleep).map(|g| (g.id.clone(), g.point())).collect(),
             psi_cpu: psi_cpu.some10,
             psi_mem: psi_mem.some10,
             psi_io: psi_io.some10,
@@ -441,7 +469,7 @@ impl Sampler {
             temps,
             fans,
             mounts: mounts(),
-            gpus: gpus(),
+            gpus,
             battery: battery(),
             ifaces,
             power_profile: read("/sys/firmware/acpi/platform_profile"),
@@ -623,32 +651,91 @@ fn mounts() -> Vec<Mount> {
         .collect()
 }
 
-fn gpus() -> Vec<Gpu> {
-    dirs("/sys/class/drm")
+impl Gpu {
+    fn point(&self) -> GpuPoint {
+        GpuPoint { busy: self.busy, vram: self.vram_used, watts: self.watts, temp: self.temp }
+    }
+}
+
+/// Finds a name in libdrm's list, whose lines are "device,\trevision,\tname".
+fn marketing_name(list: &str, device: &str, revision: &str) -> Option<String> {
+    let hex = |s: &str| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();
+    let want = (hex(device)?, hex(revision)?);
+    list.lines().filter(|l| !l.starts_with('#')).find_map(|l| {
+        let mut f = l.splitn(3, ',');
+        let found = (hex(f.next()?)?, hex(f.next()?)?);
+        (found == want).then_some(f.next()?.trim().to_string())
+    })
+}
+
+/// Only reads ids the kernel keeps in memory, so it is safe on a sleeping GPU.
+fn gpu_name(device: &Path) -> String {
+    let id = |f: &str| read(device.join(f)).unwrap_or_default();
+    let vendor = match id("vendor").as_str() {
+        "0x1002" => "AMD",
+        "0x10de" => "NVIDIA",
+        "0x8086" => "Intel",
+        _ => "GPU",
+    };
+    if vendor == "AMD"
+        && let Some(list) = read("/usr/share/libdrm/amdgpu.ids")
+        && let Some(name) = marketing_name(&list, &id("device"), &id("revision"))
+    {
+        return name;
+    }
+    let kind = if id("boot_vga") == "1" { "primary" } else { "secondary" };
+    format!("{vendor} {kind}")
+}
+
+/// Temperatures come from `sensors()`, so each one is only read once a second.
+fn gpus(drm: &Path, temps: &[Sensor], names: &mut HashMap<String, String>) -> Vec<Gpu> {
+    let target = |p: PathBuf| fs::read_link(p).ok().map(|t| base(&t));
+    let mut seen = HashMap::new();
+    dirs(drm)
         .iter()
         .filter(|p| {
             base(p).strip_prefix("card").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
         })
         .map(|p| {
             let d = p.join("device");
-            let sleeping = asleep(&d);
-            let vendor = match read(d.join("vendor")).as_deref() {
-                Some("0x1002") => "AMD",
-                Some("0x10de") => "NVIDIA",
-                Some("0x8086") => "Intel",
-                _ => "GPU",
+            let id = target(d.clone()).unwrap_or_else(|| base(p));
+            let name = names.entry(id.clone()).or_insert_with(|| gpu_name(&d)).clone();
+            let n = seen.entry(name.clone()).and_modify(|n| *n += 1).or_insert(1);
+            let gpu = Gpu {
+                id,
+                name: if *n > 1 { format!("{name} {n}") } else { name },
+                supported: target(d.join("driver")).as_deref() == Some("amdgpu"),
+                asleep: asleep(&d),
+                ..Default::default()
             };
-            let kind = match read(d.join("boot_vga")).as_deref() {
-                Some("1") => "primary",
-                _ => "secondary",
+            if gpu.asleep {
+                return gpu;
+            }
+            let hwmon = dirs(d.join("hwmon")).into_iter().next().unwrap_or_default();
+            let sensor = |f: &str| num::<f64>(hwmon.join(f));
+            let clock = |label: &str| {
+                let n = (1..=2).find(|n| {
+                    read(hwmon.join(format!("freq{n}_label"))).as_deref() == Some(label)
+                })?;
+                sensor(&format!("freq{n}_input")).map(|hz| hz / 1e6)
             };
-            let get = |f: &str| if sleeping { None } else { num::<u64>(d.join(f)) };
+            let chip = format!("{}/", base(&hwmon));
+            let temp = |label: &str| {
+                temps.iter().find(|s| s.id.starts_with(&chip) && s.label == label).map(|s| s.value)
+            };
             Gpu {
-                name: format!("{vendor} {kind}"),
-                asleep: sleeping,
-                busy: get("gpu_busy_percent").map(|v| v as f64),
-                vram_used: get("mem_info_vram_used"),
-                vram_total: get("mem_info_vram_total"),
+                busy: num(d.join("gpu_busy_percent")),
+                vram_used: num(d.join("mem_info_vram_used")),
+                vram_total: num(d.join("mem_info_vram_total")),
+                gtt_used: num(d.join("mem_info_gtt_used")),
+                gtt_total: num(d.join("mem_info_gtt_total")),
+                watts: sensor("power1_average").or_else(|| sensor("power1_input")).map(|v| v / 1e6),
+                core_mhz: clock("sclk"),
+                mem_mhz: clock("mclk"),
+                temp: temp("edge").or_else(|| temp("temp1")), // unlabelled on old cards
+                temp_hotspot: temp("junction"),
+                temp_mem: temp("mem"),
+                ..gpu
             }
         })
         .collect()
@@ -695,5 +782,59 @@ mod tests {
             "some avg10=1.50 avg60=2.00 avg300=0 total=1\nfull avg10=0.1 avg60=0.25 avg300=0 total=1",
         );
         assert_eq!((p.some10, p.some60, p.full60), (1.5, 2.0, 0.25));
+    }
+    #[test]
+    fn gpu_names_match_device_and_revision() {
+        let list = "# List of IDs\n\n1.0.0\n1681,\tC7,\tCard A\n1681,\tC8,\tCard B, big\n";
+        assert_eq!(marketing_name(list, "0x1681", "0xc8").as_deref(), Some("Card B, big"));
+        assert_eq!(marketing_name(list, "0x1681", "0x01"), None);
+        assert_eq!(marketing_name(list, "", ""), None);
+    }
+    /// A fake /sys with one awake GPU, one asleep and one with nothing to read.
+    #[test]
+    fn gpu_readings_are_optional_and_skipped_while_asleep() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("vitals-gpu-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |path: &str, value: &str| {
+            let p = root.join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, value).unwrap();
+        };
+        for (i, status) in ["active", "suspended", "unsupported"].iter().enumerate() {
+            put(&format!("0000:0{i}:00.0/power/runtime_status"), status);
+            put(&format!("drm/card{i}/dev"), "");
+            symlink(root.join(format!("0000:0{i}:00.0")), root.join(format!("drm/card{i}/device")))
+                .unwrap();
+        }
+        put("drm/card0-HDMI-A-1/status", "connected");
+        for dev in ["0000:00:00.0", "0000:01:00.0"] {
+            put(&format!("{dev}/gpu_busy_percent"), "7\n");
+            put(&format!("{dev}/mem_info_vram_used"), "1024\n");
+            put(&format!("{dev}/hwmon/hwmon3/power1_input"), "26382000\n");
+            put(&format!("{dev}/hwmon/hwmon3/freq1_label"), "sclk\n");
+            put(&format!("{dev}/hwmon/hwmon3/freq1_input"), "2200000000\n");
+        }
+        let edge = |id: &str, value| Sensor {
+            id: id.into(),
+            chip: "amdgpu".into(),
+            label: "edge".into(),
+            value,
+        };
+        let temps = [edge("hwmon30/temp1", 99.0), edge("hwmon3/temp1", 68.0)];
+        let found = gpus(&root.join("drm"), &temps, &mut HashMap::new());
+        let none = gpus(&root.join("missing"), &temps, &mut HashMap::new());
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(none.is_empty());
+        assert_eq!(found.len(), 3);
+        let g = &found[0];
+        assert_eq!((g.id.as_str(), g.busy, g.vram_used), ("0000:00:00.0", Some(7.0), Some(1024)));
+        assert_eq!((g.watts, g.core_mhz, g.temp), (Some(26.382), Some(2200.0), Some(68.0)));
+        assert_eq!((g.vram_total, g.mem_mhz, g.temp_hotspot), (None, None, None));
+        for (g, asleep) in [(&found[1], true), (&found[2], false)] {
+            let (id, name) = (g.id.clone(), g.name.clone());
+            assert_eq!(*g, Gpu { id, name, asleep, ..Default::default() });
+        }
     }
 }
