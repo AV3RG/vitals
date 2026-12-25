@@ -1,51 +1,79 @@
 import { ArrowDown, ArrowUp, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { type Proc, bytes, duration, pct, rate } from "./data";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import type { Proc } from "./data";
+import { COLUMN_NAMES, type Column, type Prefs, type SetPrefs, bytes, duration, procCpu, rate } from "./prefs";
 
-type Group = "none" | "app" | "folder";
-export type SortKey = "name" | "cpu" | "rss" | "swap" | "read" | "write";
+export type SortKey = "name" | "count" | Exclude<Column, "command">;
 interface Row {
-  key: string; name: string; sub: string; count: number; pid?: number;
-  cpu: number; rss: number; swap: number; read: number | null; write: number | null;
+  key: string; name: string; count: number; depth: number; pid?: number; cmd: string;
+  cpu: number; rss: number; swap: number; read: number | null; write: number | null; threads: number;
+  user: string | null; nice: number | null; age: number | null;
 }
 const STATES: Record<string, string> = {
   R: "Running", S: "Sleeping", D: "Waiting on disk", Z: "Zombie", T: "Stopped", I: "Idle", t: "Traced",
 };
-const COLS: [SortKey, string][] = [
-  ["name", "Name"], ["cpu", "CPU"], ["rss", "Memory"], ["swap", "Swap"], ["read", "Disk read"], ["write", "Disk write"],
-];
+const VIEWS = [["none", "List"], ["tree", "Tree"], ["app", "By app"], ["folder", "By folder"]] as const;
 const home = (p: string) => p.replace(/^\/home\/[^/]+/, "~");
 const plus = (a: number | null, b: number | null) => (a == null ? b : b == null ? a : a + b);
+const none = <span className="dim">–</span>;
+const io = (v: number | null) => (v == null ? <span className="dim" title="Needs root to read">n/a</span> : v ? rate(v) : none);
+const CELLS: Record<Exclude<Column, "command">, (r: Row) => ReactNode> = {
+  cpu: (r) => procCpu(r.cpu), rss: (r) => bytes(r.rss), swap: (r) => (r.swap ? bytes(r.swap) : none),
+  read: (r) => io(r.read), write: (r) => io(r.write), threads: (r) => r.threads,
+  user: (r) => r.user ?? none, nice: (r) => r.nice ?? none, age: (r) => (r.age == null ? none : duration(r.age)),
+};
 
-function toRows(procs: Proc[], group: Group): Row[] {
-  if (group === "none")
-    return procs.map((p) => ({ ...p, key: String(p.pid), sub: p.cmd || "[kernel thread]", count: 1 }));
+const isKernel = (p: Proc) => p.pid === 2 || p.ppid === 2; // kthreadd and its children
+const command = (p: Proc) => p.cmd || (isKernel(p) ? "[kernel thread]" : p.state === "Z" ? "[ended, waiting for its parent to clear it]" : "[no command]");
+const single = (p: Proc, depth = 0): Row => ({ ...p, key: String(p.pid), cmd: command(p), count: 1, depth });
+
+function grouped(procs: Proc[], keyOf: (p: Proc) => string): Row[] {
   const map = new Map<string, Row>();
   for (const p of procs) {
-    const key = group === "app" ? p.name : p.cwd ? home(p.cwd) : "Not readable (other users)";
-    const r = map.get(key);
+    const key = keyOf(p), r = map.get(key);
     if (!r) {
-      map.set(key, { key, name: key, sub: "", count: 1, cpu: p.cpu, rss: p.rss, swap: p.swap, read: p.read, write: p.write });
-    } else {
-      r.count++;
-      r.cpu += p.cpu; r.rss += p.rss; r.swap += p.swap;
-      r.read = plus(r.read, p.read); r.write = plus(r.write, p.write);
+      map.set(key, { ...single(p), key, name: key, pid: undefined, user: null, nice: null, age: null });
+      continue;
     }
+    r.count++;
+    r.cpu += p.cpu; r.rss += p.rss; r.swap += p.swap; r.threads += p.threads;
+    r.read = plus(r.read, p.read); r.write = plus(r.write, p.write);
   }
   return [...map.values()];
 }
 
-export function Processes({ procs, by: first = "cpu" }: { procs: Proc[] | null; by?: SortKey }) {
+/** Children listed under their parent; anything whose parent is filtered out becomes a root. */
+function tree(procs: Proc[], compare: (a: Row, b: Row) => number): Row[] {
+  const pids = new Set(procs.map((p) => p.pid));
+  const children = new Map<number, Row[]>();
+  for (const p of procs) {
+    const parent = pids.has(p.ppid) ? p.ppid : 0;
+    children.set(parent, [...(children.get(parent) ?? []), single(p)]);
+  }
+  const out: Row[] = [];
+  const visit = (pid: number, depth: number) => {
+    for (const r of (children.get(pid) ?? []).sort(compare)) {
+      out.push({ ...r, depth });
+      visit(r.pid!, depth + 1);
+    }
+  };
+  visit(0, 0);
+  return out;
+}
+
+export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Proc[] | null; prefs: Prefs; set: SetPrefs; by?: SortKey }) {
   const [query, setQuery] = useState("");
-  const [group, setGroup] = useState<Group>("none");
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: first, desc: true });
-  const [limit, setLimit] = useState(100);
+  const [extra, setExtra] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const search = useRef<HTMLInputElement>(null);
+  const group = prefs.procGroup;
+  const summed = group === "app" || group === "folder";
+  const limit = prefs.procRows + extra;
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      const typing = (e.target as HTMLElement).tagName === "INPUT";
+      const typing = /^(INPUT|SELECT|TEXTAREA)$/.test((e.target as HTMLElement).tagName);
       if (e.key === "/" && !typing) { e.preventDefault(); search.current?.focus(); }
       if (e.key === "Escape") setSelected(null);
     };
@@ -61,21 +89,35 @@ export function Processes({ procs, by: first = "cpu" }: { procs: Proc[] | null; 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const match = (procs ?? []).filter((p) =>
-      !q || `${p.pid} ${p.name} ${p.cmd} ${p.cwd ?? ""} ${p.user}`.toLowerCase().includes(q));
+      (prefs.procKernel || !isKernel(p))
+      && (!q || `${p.pid} ${p.name} ${p.cmd} ${p.cwd ?? ""} ${p.user}`.toLowerCase().includes(q)));
     const dir = sort.desc ? -1 : 1;
-    const sorted = toRows(match, group).sort((a, b) =>
-      dir * (sort.key === "name" ? a.name.localeCompare(b.name) : (a[sort.key] ?? -1) - (b[sort.key] ?? -1))
-      || b.rss - a.rss);
-    const view = JSON.stringify([q, group, sort]);
+    const compare = (a: Row, b: Row) => {
+      const x = a[sort.key], y = b[sort.key];
+      const order = typeof x === "string" && typeof y === "string" ? x.localeCompare(y) : Number(x ?? -1) - Number(y ?? -1);
+      return dir * (order || 0) || b.rss - a.rss;
+    };
+    const sorted = group === "tree" ? tree(match, compare)
+      : (group === "app" ? grouped(match, (p) => p.name)
+        : group === "folder" ? grouped(match, (p) => (p.cwd ? home(p.cwd) : "Not readable (other users)"))
+        : match.map((p) => single(p))).sort(compare);
+    const view = JSON.stringify([q, group, sort, prefs.procKernel]);
     const { order } = held.current;
     if (hovering.current && held.current.view === view)
       return sorted.sort((a, b) => (order.get(a.key) ?? Infinity) - (order.get(b.key) ?? Infinity) || 0);
     held.current = { view, order: new Map(sorted.map((r, i) => [r.key, i])) };
     return sorted;
-  }, [procs, query, group, sort]);
+  }, [procs, query, group, sort, prefs.procKernel]);
 
   const detail = selected == null ? null : procs?.find((p) => p.pid === selected);
-  const by = (key: SortKey) => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key !== "name" }));
+  const by = (key: SortKey) => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key !== "name" && key !== "user" }));
+  const columns = prefs.procColumns.filter((c) => c !== "command");
+  const showCommand = !summed && prefs.procColumns.includes("command");
+  const head = (k: SortKey, label: string) => (
+    <th key={k} className={k === "name" ? "name" : "n"} aria-sort={sort.key === k ? (sort.desc ? "descending" : "ascending") : undefined}>
+      <button onClick={() => by(k)}>{label}{sort.key === k && (sort.desc ? <ArrowDown /> : <ArrowUp />)}</button>
+    </th>
+  );
 
   return (
     <>
@@ -83,28 +125,33 @@ export function Processes({ procs, by: first = "cpu" }: { procs: Proc[] | null; 
         <label className="search">
           <input ref={search} value={query} onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter by name, command, folder or PID" aria-label="Filter processes" />
-          {query ? <button className="icon" onClick={() => setQuery("")} aria-label="Clear search"><X /></button> : <kbd>/</kbd>}
+          {query ? <button className="icon" onClick={() => setQuery("")} aria-label="Clear filter"><X /></button> : <kbd>/</kbd>}
         </label>
-        <div className="segmented" role="group" aria-label="Group processes">
-          {([["none", "All"], ["app", "By app"], ["folder", "By folder"]] as const).map(([k, l]) => (
-            <button key={k} aria-pressed={group === k} onClick={() => { setGroup(k); setLimit(100); }}>{l}</button>
-          ))}
+        <div className="segmented" role="group" aria-label="Process view">
+          {VIEWS.map(([k, l]) => <button key={k} aria-pressed={group === k} onClick={() => { set({ procGroup: k }); setExtra(0); }}>{l}</button>)}
         </div>
+        <details className="menu">
+          <summary className="btn">Columns</summary>
+          <div className="popover checks">
+            {(Object.entries(COLUMN_NAMES) as [Column, string][]).map(([c, l]) => (
+              <label key={c}>
+                <input type="checkbox" checked={prefs.procColumns.includes(c)} onChange={() => set({
+                  procColumns: (Object.keys(COLUMN_NAMES) as Column[]).filter((k) => (k === c) !== prefs.procColumns.includes(k)),
+                })} />{l}
+              </label>
+            ))}
+          </div>
+        </details>
       </div>
       <section className="panel table-panel">
         <div className="table-wrap">
-          <table className={`procs ${group}`}>
+          <table className={`procs ${showCommand ? "with-command" : ""}`} style={{ minWidth: 230 + columns.length * 96 + (showCommand ? 260 : 0) }}>
             <thead>
               <tr>
-                {COLS.map(([k, label]) => (
-                  <th key={k} className={k === "name" ? "name" : "n"}
-                    aria-sort={sort.key === k ? (sort.desc ? "descending" : "ascending") : undefined}>
-                    <button onClick={() => by(k)}>
-                      {label}{sort.key === k && (sort.desc ? <ArrowDown /> : <ArrowUp />)}
-                    </button>
-                  </th>
-                ))}
-                <th className={group === "none" ? "cmd" : "n"}>{group === "none" ? "Command" : "Processes"}</th>
+                {head("name", "Name")}
+                {columns.map((c) => head(c, COLUMN_NAMES[c]))}
+                {summed && head("count", "Processes")}
+                {showCommand && <th className="cmd">Command</th>}
               </tr>
             </thead>
             <tbody onPointerEnter={() => { hovering.current = true; }} onPointerLeave={() => { hovering.current = false; }}>
@@ -112,15 +159,13 @@ export function Processes({ procs, by: first = "cpu" }: { procs: Proc[] | null; 
                 <tr key={r.key} className={r.pid ? "click" : ""} aria-selected={r.pid ? r.pid === selected : undefined}
                   onClick={() => r.pid && setSelected(r.pid)}>
                   <td className="name">
-                    {r.pid ? <><button onClick={() => setSelected(r.pid!)}>{r.name}</button> <span className="pid">{r.pid}</span></> : r.name}
+                    <span style={{ paddingLeft: Math.min(r.depth, 10) * 14 }}>
+                      {r.pid ? <><button onClick={() => setSelected(r.pid!)}>{r.name}</button> <span className="pid">{r.pid}</span></> : r.name}
+                    </span>
                   </td>
-                  <td className="n">{pct(r.cpu)}</td>
-                  <td className="n">{bytes(r.rss)}</td>
-                  <td className="n">{r.swap ? bytes(r.swap) : <span className="dim">–</span>}</td>
-                  {[r.read, r.write].map((v, i) => (
-                    <td key={i} className="n">{v == null ? <span className="dim" title="Needs root to read">n/a</span> : v ? rate(v) : <span className="dim">–</span>}</td>
-                  ))}
-                  {group === "none" ? <td className="cmd" title={r.sub}>{r.sub}</td> : <td className="n">{r.count}</td>}
+                  {columns.map((c) => <td key={c} className="n">{CELLS[c](r)}</td>)}
+                  {summed && <td className="n">{r.count}</td>}
+                  {showCommand && <td className="cmd" title={r.cmd}>{r.cmd}</td>}
                 </tr>
               ))}
             </tbody>
@@ -129,8 +174,11 @@ export function Processes({ procs, by: first = "cpu" }: { procs: Proc[] | null; 
         {!procs && <p className="empty">Scanning processes…</p>}
         {procs && !rows.length && <p className="empty">Nothing matches “{query}”.</p>}
         <footer>
-          <span>Showing {Math.min(limit, rows.length)} of {rows.length}. 100% CPU is one full thread. Shared memory counts towards every process using it.</span>
-          {rows.length > limit && <button className="btn" onClick={() => setLimit(limit + 100)}>Show more</button>}
+          <span>
+            Showing {Math.min(limit, rows.length)} of {rows.length}. 100% CPU is {prefs.cpuScale === "machine" ? "the whole CPU" : "one full thread"}.
+            Shared memory counts towards every process using it.
+          </span>
+          {rows.length > limit && <button className="btn" onClick={() => setExtra(extra + 100)}>Show more</button>}
         </footer>
       </section>
       {selected != null && (
@@ -144,13 +192,13 @@ export function Processes({ procs, by: first = "cpu" }: { procs: Proc[] | null; 
               <dl>
                 {([
                   ["PID", detail.pid], ["Parent", detail.ppid], ["User", detail.user],
-                  ["State", STATES[detail.state] ?? detail.state], ["CPU", pct(detail.cpu)],
+                  ["State", STATES[detail.state] ?? detail.state], ["CPU", procCpu(detail.cpu)],
                   ["Memory", bytes(detail.rss)], ["Swap", bytes(detail.swap)], ["Threads", detail.threads],
                   ["Niceness", detail.nice], ["Running for", duration(detail.age)],
                 ] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
               </dl>
               <h3>Folder</h3><code>{detail.cwd ?? "Not readable"}</code>
-              <h3>Command</h3><code>{detail.cmd || "None (kernel thread)"}</code>
+              <h3>Command</h3><code>{command(detail)}</code>
             </>
           ) : <p className="empty">PID {selected} is no longer running.</p>}
         </aside>

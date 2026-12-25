@@ -1,7 +1,7 @@
 import { type MouseEvent, type ReactNode, useEffect, useState } from "react";
 
 export const PAGES = {
-  cpu: "CPU", memory: "Memory", disk: "Disk", network: "Network", cooling: "Cooling", processes: "Processes",
+  cpu: "CPU", memory: "Memory", disk: "Disk", network: "Network", temperature: "Temperature", processes: "Processes", settings: "Settings",
 } as const;
 export type Page = keyof typeof PAGES;
 

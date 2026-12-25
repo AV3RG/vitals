@@ -1,6 +1,6 @@
 //! Reads system state from /proc and /sys. Nothing here writes or signals.
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -57,6 +57,8 @@ pub struct Point {
     pub net_rx: f64,
     pub net_tx: f64,
     pub cpu_temp: Option<f64>,
+    /// Keyed by sensor id, since sensors come and go as a GPU sleeps and wakes.
+    pub temps: BTreeMap<String, f64>,
     pub fans: Vec<u32>,
     pub psi_cpu: f64,
     pub psi_mem: f64,
@@ -71,6 +73,8 @@ pub struct Psi {
 }
 #[derive(Clone, Serialize)]
 pub struct Sensor {
+    /// Stable until reboot, unlike chip and label, which can repeat.
+    pub id: String,
     pub chip: String,
     pub label: String,
     pub value: f64,
@@ -402,6 +406,7 @@ impl Sampler {
             net_rx: ifaces.iter().map(|i| i.rx).sum(),
             net_tx: ifaces.iter().map(|i| i.tx).sum(),
             cpu_temp,
+            temps: temps.iter().map(|s| (s.id.clone(), s.value)).collect(),
             fans: fans.iter().map(|f| f.value as u32).collect(),
             psi_cpu: psi_cpu.some10,
             psi_mem: psi_mem.some10,
@@ -577,7 +582,12 @@ fn sensors() -> (Vec<Sensor>, Vec<Sensor>) {
             };
             if let Some(v) = num::<f64>(&f) {
                 let label = read(h.join(format!("{id}_label"))).unwrap_or_else(|| id.to_string());
-                list.push(Sensor { chip: chip.clone(), label, value: v / scale });
+                list.push(Sensor {
+                    id: format!("{}/{id}", base(&h)),
+                    chip: chip.clone(),
+                    label,
+                    value: v / scale,
+                });
             }
         }
     }

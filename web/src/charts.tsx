@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type PointerEvent, type ReactNode, memo, useLayoutEffect, useRef, useState } from "react";
-import { type Point, clock } from "./data";
+import type { Point } from "./data";
+import { clock, fillMode } from "./prefs";
 import { Link, type Page } from "./router";
 
 export interface Series { label: string; slot: 1 | 2 | 3; get: (p: Point) => number | null | undefined }
@@ -19,7 +20,7 @@ interface ChartProps {
   unit?: number;
 }
 
-const H = 150, TOP = 8, BOTTOM = 20, LEFT = 66, RIGHT = 4;
+const TOP = 8, BOTTOM = 20, LEFT = 66, RIGHT = 4;
 const GAP_MS = 5000;
 
 function niceMax(v: number, unit: number) {
@@ -29,16 +30,16 @@ function niceMax(v: number, unit: number) {
   return [1, 2, 3, 4, 6, 8, 10].find((s) => s * mag >= x)! * mag * scale;
 }
 
-function useWidth() {
+function useSize() {
   const ref = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const [size, setSize] = useState({ width: 0, H: 0 });
   useLayoutEffect(() => {
     const el = ref.current!;
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    const ro = new ResizeObserver(() => setSize({ width: el.clientWidth, H: el.clientHeight }));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  return [ref, width] as const;
+  return [ref, size] as const;
 }
 
 /** At most `n` evenly spaced points, always keeping the newest. */
@@ -60,7 +61,7 @@ function linePath(points: Point[], get: Series["get"], x: (t: number) => number,
 
 export const TimeChart = memo(function TimeChart(props: ChartProps) {
   const { title, hint, to, points, minutes, series, format, floor = 1, unit = 1000 } = props;
-  const [ref, width] = useWidth();
+  const [ref, { width, H }] = useSize();
   const [hoverT, setHoverT] = useState<number | null>(null);
   const [table, setTable] = useState(false);
 
@@ -98,7 +99,7 @@ export const TimeChart = memo(function TimeChart(props: ChartProps) {
           {table ? "Chart" : "Table"}
         </button>
       </header>
-      <div ref={ref} className="plot" style={{ height: H }}>
+      <div ref={ref} className="plot">
         {table ? (
           <div className="scroll" tabIndex={0}>
             <table>
@@ -113,12 +114,12 @@ export const TimeChart = memo(function TimeChart(props: ChartProps) {
               </tbody>
             </table>
           </div>
-        ) : width > 0 && (
+        ) : width > 0 && H > TOP + BOTTOM && (
           <>
             <svg width={width} height={H} role="img" tabIndex={0}
               aria-label={`${title}, last ${minutes} minutes. Use the arrow keys to read values.`}
               onPointerMove={move} onPointerLeave={() => setHoverT(null)} onBlur={() => setHoverT(null)} onKeyDown={key}>
-              {[0, 0.5, 1].map((f) => (
+              {(H > 240 ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.5, 1]).map((f) => (
                 <g key={f}>
                   <line className={f ? "grid" : "axis"} x1={LEFT} x2={width - RIGHT} y1={y(max * f)} y2={y(max * f)} />
                   <text className="tick" x={LEFT - 8} y={y(max * f)} dy="0.32em" textAnchor="end">{format(max * f)}</text>
@@ -130,7 +131,7 @@ export const TimeChart = memo(function TimeChart(props: ChartProps) {
                 const d = linePath(plotted, s.get, x, y, gap);
                 return (
                   <g key={s.label} style={{ color: `var(--series-${s.slot})` }}>
-                    {series.length === 1 && plotted.length > 1 && !d.slice(1).includes("M") && (
+                    {(fillMode() === "always" || (fillMode() === "auto" && series.length === 1)) && plotted.length > 1 && !d.slice(1).includes("M") && (
                       <path d={`${d}L${x(end)} ${y(0)}L${x(plotted[0].t)} ${y(0)}Z`} fill="currentColor" opacity={0.1} />
                     )}
                     <path d={d} className="line" />
@@ -173,8 +174,15 @@ export const TimeChart = memo(function TimeChart(props: ChartProps) {
   );
 });
 
-/** One small history graph per CPU thread, sharing a time axis and a crosshair. */
-export function ThreadCharts({ points, minutes, mhz }: { points: Point[]; minutes: number; mhz: number[] }) {
+export interface Small { key: string; name: string; note?: string; get: (p: Point) => number | undefined }
+
+/** One small graph per item, sharing a scale, a time axis and a crosshair. */
+export function SmallCharts({ title, points, minutes, items, format, min = 0, max = 100, range = false }: {
+  title: string; points: Point[]; minutes: number; items: Small[]; format: (v: number) => string;
+  min?: number; max?: number;
+  /** Show the lowest and highest value of the period. */
+  range?: boolean;
+}) {
   const [hoverT, setHoverT] = useState<number | null>(null);
   const end = points.at(-1)?.t ?? 0;
   const start = end - minutes * 60_000;
@@ -182,10 +190,11 @@ export function ThreadCharts({ points, minutes, mhz }: { points: Point[]; minute
   const plotted = thin(visible, 150);
   const gap = Math.max(GAP_MS, ((plotted[1]?.t ?? 0) - (plotted[0]?.t ?? 0)) * 2.5);
   const x = (t: number) => ((t - start) / (end - start || 1)) * 100;
-  const y = (v: number) => 100 - v;
+  const y = (v: number) => 100 - ((Math.min(max, Math.max(min, v)) - min) / (max - min)) * 100;
   const hover = hoverT == null ? null
     : visible.reduce<Point | null>((best, p) => (!best || Math.abs(p.t - hoverT) < Math.abs(best.t - hoverT) ? p : best), null);
   const shown = hover ?? visible.at(-1);
+  const show = (v: number | undefined) => (v == null ? "–" : format(v));
   const move = (e: PointerEvent<SVGSVGElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
     setHoverT(start + ((e.clientX - box.left) / box.width) * (end - start));
@@ -193,27 +202,29 @@ export function ThreadCharts({ points, minutes, mhz }: { points: Point[]; minute
   return (
     <section className="panel">
       <header>
-        <h2>Usage by thread</h2>
-        <span className="dim">{hover ? clock(hover.t) : `Last ${minutes} min, 0 to 100%`}</span>
+        <h2>{title}</h2>
+        <span className="dim">{hover ? clock(hover.t) : `Last ${minutes} min, scale ${format(min)} to ${format(max)}`}</span>
       </header>
-      <ol className="threads">
-        {mhz.map((clockMhz, i) => {
-          const d = linePath(plotted, (p) => p.threads[i], x, y, gap);
-          const whole = plotted.length > 1 && !d.slice(1).includes("M");
+      <ol className={`small ${items.length > 9 ? "four" : "three"}`}>
+        {items.map(({ key, name, note, get }) => {
+          const d = linePath(plotted, get, x, y, gap);
+          const whole = plotted.length > 1 && get(plotted[0]) != null && get(plotted[plotted.length - 1]) != null && !d.slice(1).includes("M");
+          const values = range ? visible.map(get).filter((v) => v != null) : [];
           return (
-            <li key={i}>
+            <li key={key}>
               <div>
-                <span>Thread {i}</span>
-                {clockMhz > 0 && !hover && <span className="ghz">{(clockMhz / 1000).toFixed(1)} GHz</span>}
-                <b>{shown?.threads[i] ?? "–"}%</b>
+                <span>{name}</span>
+                {note && !hover && <span className="dim">{note}</span>}
+                <b>{shown && show(get(shown))}</b>
               </div>
-              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`Thread ${i}, now ${shown?.threads[i]}%`}
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`${name}, now ${shown && show(get(shown))}`}
                 onPointerMove={move} onPointerLeave={() => setHoverT(null)}>
                 <line className="grid" x1={0} x2={100} y1={50} y2={50} />
-                {whole && <path d={`${d}L100 100L${x(plotted[0].t)} 100Z`} className="area" />}
+                {whole && fillMode() !== "never" && <path d={`${d}L100 100L${x(plotted[0].t)} 100Z`} className="area" />}
                 <path d={d} className="line" />
                 {hover && <line className="cross" x1={x(hover.t)} x2={x(hover.t)} y1={0} y2={100} />}
               </svg>
+              {values.length > 0 && <p>Low {format(Math.min(...values))}, high {format(Math.max(...values))}</p>}
             </li>
           );
         })}

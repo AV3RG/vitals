@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { type Prefs, bytes, pct, temp } from "./prefs";
 
 export interface Point {
   t: number;
@@ -8,11 +9,12 @@ export interface Point {
   disk_read: number; disk_write: number; disk_wait_ms: number; disk_util: number;
   net_rx: number; net_tx: number;
   cpu_temp: number | null;
+  temps: Record<string, number>;
   fans: number[];
   psi_cpu: number; psi_mem: number; psi_io: number;
 }
 interface Psi { some10: number; some60: number; full60: number }
-export interface Sensor { chip: string; label: string; value: number }
+export interface Sensor { id: string; chip: string; label: string; value: number }
 export interface Snapshot {
   host: string; kernel: string; cpu_model: string; uptime: number;
   load: number[]; cores: number[]; core_mhz: number[]; max_mhz: number;
@@ -34,7 +36,8 @@ export type Status = "connecting" | "live" | "lost" | "paused";
 
 const KEEP_MS = 15 * 60_000;
 
-export function useLive(paused: boolean) {
+/** `every` is seconds between screen updates; samples in between are kept, not lost. */
+export function useLive(paused: boolean, every: number) {
   const [points, setPoints] = useState<Point[]>([]);
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [procs, setProcs] = useState<Proc[] | null>(null);
@@ -48,6 +51,9 @@ export function useLive(paused: boolean) {
     let source: EventSource | null = null;
     let closed = false;
     let lastSeen = Date.now();
+    let waiting: Point[] = [];
+    let drawn = 0, drawnProcs = 0;
+    const due = (last: number) => Date.now() - last >= every * 1000 - 300;
 
     const add = (incoming: Point[]) =>
       setPoints((old) => {
@@ -74,11 +80,19 @@ export function useLive(paused: boolean) {
       source.addEventListener("tick", (e) => {
         const m = JSON.parse(e.data) as { point: Point; snap: Snapshot };
         lastSeen = Date.now();
-        add([m.point]);
-        setSnap(m.snap);
+        waiting.push(m.point);
         setStatus("live");
+        if (!due(drawn)) return;
+        drawn = Date.now();
+        add(waiting);
+        waiting = [];
+        setSnap(m.snap);
       });
-      source.addEventListener("procs", (e) => setProcs(JSON.parse(e.data)));
+      source.addEventListener("procs", (e) => {
+        if (!due(drawnProcs)) return;
+        drawnProcs = Date.now();
+        setProcs(JSON.parse(e.data));
+      });
     };
     const close = () => { source?.close(); source = null; };
     // A hidden tab disconnects, so the backend goes back to its idle cost.
@@ -99,84 +113,52 @@ export function useLive(paused: boolean) {
       document.removeEventListener("visibilitychange", visibility);
       close();
     };
-  }, [paused]);
+  }, [paused, every]);
 
   return { points, snap, procs, status };
 }
 
-export interface Prefs {
-  theme: "system" | "light" | "dark" | "midnight";
-  accent: "blue" | "violet" | "green" | "orange" | "pink";
-  density: "comfortable" | "compact";
-  range: number;
-}
-const DEFAULTS: Prefs = { theme: "system", accent: "blue", density: "comfortable", range: 5 };
-
-export function usePrefs() {
-  const [prefs, setPrefs] = useState<Prefs>(() => {
-    try {
-      return { ...DEFAULTS, ...JSON.parse(localStorage.getItem("vitals") ?? "{}") };
-    } catch {
-      return DEFAULTS;
-    }
+const CHIPS: [RegExp, string][] = [
+  [/^(k10temp|zenpower|coretemp)/, "CPU"], [/^(amdgpu|radeon|nouveau|xe|i915)/, "Graphics"], [/^(nvme|drivetemp)/, "SSD"],
+  [/^(mt7|iwlwifi|ath|rtw)/, "Wi-Fi"], [/^acpitz/, "System"], [/^BAT/, "Battery"],
+];
+const PARTS: Record<string, string> = { junction: "hotspot", mem: "memory" };
+/** Readable names for driver names like k10temp; repeats get a number. */
+export function nameSensors(sensors: Sensor[]): (Sensor & { name: string })[] {
+  const seen = new Map<string, number>();
+  return sensors.map((s) => {
+    const chip = CHIPS.find(([re]) => re.test(s.chip))?.[1] ?? s.chip;
+    const name = [chip, PARTS[s.label] ?? (/^(Core|Sensor) /.test(s.label) ? s.label.toLowerCase() : "")].join(" ").trim();
+    const n = (seen.get(name) ?? 0) + 1;
+    seen.set(name, n);
+    return { ...s, name: n > 1 ? `${name} ${n}` : name };
   });
-  useEffect(() => {
-    try { localStorage.setItem("vitals", JSON.stringify(prefs)); } catch { /* private window */ }
-    const media = matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      const d = document.documentElement.dataset;
-      d.theme = prefs.theme === "system" ? (media.matches ? "dark" : "light") : prefs.theme;
-      d.accent = prefs.accent;
-      d.density = prefs.density;
-    };
-    apply();
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, [prefs]);
-  return [prefs, (p: Partial<Prefs>) => setPrefs((old) => ({ ...old, ...p }))] as const;
 }
-
-const scaled = (v: number, step: number, units: string[]) => {
-  let i = 0;
-  while (v >= step && i < units.length - 1) { v /= step; i++; }
-  return `${v >= 100 || i === 0 || Number.isInteger(v) ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
-};
-export const bytes = (v: number) => scaled(v, 1024, ["B", "KiB", "MiB", "GiB", "TiB"]);
-export const rate = (v: number) => scaled(v, 1000, ["B/s", "kB/s", "MB/s", "GB/s"]);
-export const pct = (v: number) => `${v > 0 && v < 9.95 ? v.toFixed(1) : Math.round(v)}%`;
-export const temp = (v: number) => `${Math.round(v)}°C`;
-export const rpm = (v: number) => `${Math.round(v).toLocaleString()} RPM`;
-export const clock = (t: number) => new Date(t).toLocaleTimeString();
-export function duration(s: number) {
-  const [d, h, m] = [Math.floor(s / 86400), Math.floor(s / 3600) % 24, Math.floor(s / 60) % 60];
-  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m` : `${Math.floor(s)}s`;
-}
-
 export type Level = "good" | "warning" | "critical";
 export interface Finding { level: Level; title: string; detail: string }
 
 /** Plain-language reading of the numbers, worst first. */
-export function diagnose(s: Snapshot, points: Point[]): Finding[] {
+export function diagnose(s: Snapshot, points: Point[], limits: Prefs): Finding[] {
   const out: Finding[] = [];
   const recent = points.slice(-60);
   const mean = (f: (p: Point) => number) => recent.reduce((a, p) => a + f(p), 0) / (recent.length || 1);
   const add = (level: Level, title: string, detail: string) => out.push({ level, title, detail });
 
-  if (s.psi_mem.some60 > 10)
+  if (s.psi_mem.some60 > limits.alertMemory)
     add(s.psi_mem.full60 > 10 ? "critical" : "warning", "Memory is tight",
       `Work stalled waiting for memory ${pct(s.psi_mem.some60)} of the last minute. Closing something big will help most.`);
-  if (s.psi_io.some60 > 25)
+  if (s.psi_io.some60 > limits.alertDisk)
     add(s.psi_io.full60 > 25 ? "critical" : "warning", "Disk is slowing things down",
       `Something was waiting on the disk ${pct(s.psi_io.some60)} of the last minute.`);
   const hot = recent.length ? mean((p) => p.cpu_temp ?? 0) : 0;
-  if (hot >= 80)
-    add(hot >= 92 ? "critical" : "warning", "CPU is running hot", `Averaging ${temp(hot)} over the last minute.`);
+  if (hot >= limits.alertTemp)
+    add(hot >= Math.max(92, limits.alertTemp + 5) ? "critical" : "warning", "CPU is running hot", `Averaging ${temp(hot)} over the last minute.`);
   const busy = mean((p) => p.cpu);
   if (recent.length >= 30 && busy > 90)
     add("warning", "CPU is maxed out", `Averaging ${pct(busy)} busy over the last minute, with a load of ${s.load[0]} on ${s.cores.length} threads.`);
   for (const m of s.mounts) {
     const p = (m.used / m.total) * 100;
-    if (p > 90) add(p > 96 ? "critical" : "warning", `${m.path} is almost full`, `${bytes(m.total - m.used)} left of ${bytes(m.total)}.`);
+    if (p > limits.alertStorage) add(p > 96 ? "critical" : "warning", `${m.path} is almost full`, `${bytes(m.total - m.used)} left of ${bytes(m.total)}.`);
   }
   if (s.battery?.status === "Discharging" && s.battery.percent < 20)
     add(s.battery.percent < 8 ? "critical" : "warning", "Battery is low", `${s.battery.percent}% left.`);

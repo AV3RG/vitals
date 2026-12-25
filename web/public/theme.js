@@ -1,9 +1,10 @@
 // Runs before first paint so a saved theme never flashes the wrong colours.
 try {
   const p = JSON.parse(localStorage.getItem("vitals") || "{}");
-  const d = document.documentElement.dataset;
+  const root = document.documentElement;
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-  d.theme = !p.theme || p.theme === "system" ? (dark ? "dark" : "light") : p.theme;
-  d.accent = p.accent || "blue";
-  d.density = p.density || "comfortable";
+  const theme = !p.theme || p.theme === "system" ? (dark ? "dark" : "light") : p.theme;
+  root.dataset.theme = theme;
+  root.dataset.scheme = theme === "light" || theme === "solarized-light" ? "light" : "dark";
+  if (p.size) root.style.fontSize = p.size + "px";
 } catch {}
