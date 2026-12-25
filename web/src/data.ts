@@ -38,7 +38,11 @@ export interface Snapshot {
   mem_total: number; mem_available: number; mem_cached: number; swap_total: number;
   psi_cpu: Psi; psi_mem: Psi; psi_io: Psi;
   temps: Sensor[]; fans: Sensor[];
-  mounts: { path: string; device: string; total: number; used: number }[];
+  mounts: {
+    path: string; device: string; total: number; used: number;
+    /** Activity is for the whole device, so it also covers the mounts in `shared`. */
+    block: string | null; activity: { read: number; write: number; util: number } | null; shared: string[];
+  }[];
   gpus: Gpu[];
   battery: { percent: number; status: string; watts: number | null; health: number | null } | null;
   ifaces: Iface[];
