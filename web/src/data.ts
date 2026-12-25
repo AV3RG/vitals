@@ -54,6 +54,8 @@ export interface Proc {
   pid: number; ppid: number; name: string; cmd: string; cwd: string | null; user: string;
   state: string; cpu: number; rss: number; swap: number; threads: number; nice: number;
   read: number | null; write: number | null; age: number; start: number;
+  /** Awake GPUs it uses; null means not readable. */
+  gpus: { id: string; busy: number | null; vram: number | null }[] | null;
 }
 export type Status = "connecting" | "live" | "lost" | "paused";
 
