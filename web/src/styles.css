@@ -188,6 +188,9 @@ tbody tr:last-child td { border-bottom: 0; }
 table.procs { table-layout: fixed; }
 table.ifaces { white-space: nowrap; }
 .ifaces td { vertical-align: top; font-variant-numeric: tabular-nums; }
+.mounts .meter { min-width: 190px; }
+.mounts th.n { width: 96px; }
+.mounts th:first-child { min-width: 180px; }
 .table-panel > header:has(.check) { flex-wrap: wrap; }
 .check { display: flex; align-items: center; gap: 8px; }
 .note { margin-top: 6px; }

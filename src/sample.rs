@@ -108,6 +108,18 @@ pub struct Mount {
     pub device: String,
     pub total: u64,
     pub used: u64,
+    /// Kernel name of the device, such as dm-0 for a /dev/mapper one.
+    pub block: Option<String>,
+    /// For the whole device. None when it can't be measured, which isn't the same as idle.
+    pub activity: Option<Activity>,
+    /// Other places mounted from the same device, whose activity is counted here too.
+    pub shared: Vec<String>,
+}
+#[derive(Clone, Copy, Serialize, Debug, PartialEq)]
+pub struct Activity {
+    pub read: f64,
+    pub write: f64,
+    pub util: f64,
 }
 /// None means the driver doesn't report it, or the GPU is asleep.
 #[derive(Clone, Serialize, Default, Debug, PartialEq)]
@@ -371,6 +383,31 @@ fn iface_details(name: &str, since: u64) -> IfaceDetails {
     }
 }
 
+/// Read bytes, write bytes and busy time (ms) of one block device.
+type BlockCount = [u64; 3];
+fn parse_block(s: &str) -> Option<BlockCount> {
+    let f: Vec<u64> = s.split_whitespace().map_while(|v| v.parse().ok()).collect();
+    Some([f.get(2)? * SECTOR, f.get(6)? * SECTOR, *f.get(9)?])
+}
+fn block_count(dir: &Path) -> Option<BlockCount> {
+    // With accounting off the counters stand still. A partition's queue is its disk's.
+    let iostats = read(dir.join("queue/iostats")).or_else(|| read(dir.join("../queue/iostats")));
+    if iostats.as_deref() == Some("0") {
+        return None;
+    }
+    parse_block(&read(dir.join("stat"))?)
+}
+/// /dev/mapper and /dev/disk names are links to the kernel's own name.
+fn block_name(device: &str, class: &Path) -> Option<String> {
+    let name = base(&fs::canonicalize(device).ok()?);
+    class.join(&name).exists().then_some(name)
+}
+/// A counter that went backwards was reset, so that interval can't be measured.
+fn activity(a: &BlockCount, b: &BlockCount, secs: f64) -> Option<Activity> {
+    let d = |i: usize| b[i].checked_sub(a[i]).map(|v| v as f64 / secs);
+    Some(Activity { read: d(0)?, write: d(1)?, util: (d(2)? / 10.0).min(100.0) })
+}
+
 #[derive(Default, Clone)]
 struct Counters {
     cpu: Vec<[u64; 8]>,
@@ -397,6 +434,7 @@ struct ProcCount {
 
 pub struct Sampler {
     prev: Option<(Instant, Counters)>,
+    prev_blocks: Option<(Instant, HashMap<String, BlockCount>)>,
     prev_procs: Option<(Instant, HashMap<u32, ProcCount>)>,
     cache: HashMap<u32, Cached>,
     users: HashMap<u32, String>,
@@ -432,6 +470,7 @@ impl Sampler {
             .unwrap_or_default();
         Self {
             prev: None,
+            prev_blocks: None,
             prev_procs: None,
             cache: HashMap::new(),
             users,
@@ -621,7 +660,7 @@ impl Sampler {
             psi_io,
             temps,
             fans,
-            mounts: mounts(),
+            mounts: self.mounts(),
             gpus,
             battery: battery(),
             ifaces,
@@ -630,6 +669,25 @@ impl Sampler {
         };
         self.prev = Some((now, cur));
         (point, snap)
+    }
+
+    fn mounts(&mut self) -> Vec<Mount> {
+        let class = Path::new("/sys/class/block");
+        let mut list = mounts(&read("/proc/self/mounts").unwrap_or_default(), class);
+        let now = Instant::now();
+        let cur: HashMap<_, _> = list
+            .iter()
+            .filter_map(|m| m.block.clone())
+            .filter_map(|b| block_count(&class.join(&b)).map(|c| (b, c)))
+            .collect();
+        if let Some((t, old)) = &self.prev_blocks {
+            let secs = now.duration_since(*t).as_secs_f64().max(0.001);
+            for m in &mut list {
+                m.activity = m.block.as_ref().and_then(|b| activity(old.get(b)?, cur.get(b)?, secs));
+            }
+        }
+        self.prev_blocks = Some((now, cur));
+        list
     }
 
     /// Whether the last process scan is recent enough to compute rates from.
@@ -776,30 +834,45 @@ fn sensors() -> (Vec<Sensor>, Vec<Sensor>) {
     (temps, fans)
 }
 
-fn mounts() -> Vec<Mount> {
-    let mut seen = std::collections::HashSet::new();
-    read("/proc/self/mounts")
-        .unwrap_or_default()
+fn mounts(table: &str, class: &Path) -> Vec<Mount> {
+    let mut blocks = HashMap::new();
+    let all: Vec<(&str, String, Option<String>)> = table
         .lines()
         .filter_map(|l| {
             let mut f = l.split(' ');
             let (device, path) = (f.next()?, f.next()?);
-            if !device.starts_with("/dev/")
-                || device.starts_with("/dev/loop")
-                || !seen.insert(device.to_string())
-            {
+            if !device.starts_with("/dev/") || device.starts_with("/dev/loop") {
                 return None;
             }
-            let path = path.replace("\\040", " ");
+            let block = blocks.entry(device).or_insert_with(|| block_name(device, class));
+            Some((device, path.replace("\\040", " "), block.clone()))
+        })
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    all.iter()
+        .filter_map(|(device, path, block)| {
+            if !seen.insert(device) {
+                return None;
+            }
             let s = nix::sys::statvfs::statvfs(path.as_str()).ok()?;
             let frag = s.fragment_size();
             // As df does: blocks reserved for root count as neither used nor free.
             let used = (s.blocks() - s.blocks_free()) * frag;
+            let mut shared: Vec<_> = all
+                .iter()
+                .filter(|(d, p, b)| p != path && (d == device || (b.is_some() && b == block)))
+                .map(|(_, p, _)| p.clone())
+                .collect();
+            shared.sort();
+            shared.dedup();
             Some(Mount {
-                path,
+                path: path.clone(),
                 device: device.to_string(),
                 total: used + s.blocks_available() * frag,
                 used,
+                block: block.clone(),
+                activity: None,
+                shared,
             })
         })
         .collect()
@@ -999,6 +1072,56 @@ bad: 1 2",
         let active = active_rates(&all);
         assert_eq!(active.keys().collect::<Vec<_>>(), ["docker0", "eth0", "wlan0"]);
         assert_eq!(active["docker0"], [40, 0]);
+    }
+    #[test]
+    fn block_activity_is_never_a_made_up_zero() {
+        let a = parse_block("9 9 100 9 9 9 200 9 0 1000 9 0 0 0 0 0 0").unwrap();
+        assert_eq!(a, [51200, 102400, 1000]);
+        assert_eq!(parse_block("1 2 3"), None);
+        assert_eq!(parse_block(""), None);
+        let b = [a[0] + 4096, a[1], a[2] + 500];
+        let got = activity(&a, &b, 2.0);
+        assert_eq!(got, Some(Activity { read: 2048.0, write: 0.0, util: 25.0 }));
+        assert_eq!(activity(&a, &[a[0], a[1], 9000], 1.0).unwrap().util, 100.0);
+        // One counter going back is enough to distrust the rest.
+        assert_eq!(activity(&a, &[0, a[1] + 1, a[2]], 1.0), None);
+    }
+    /// Fake device links and /sys/class/block. The mount points only need to exist.
+    #[test]
+    fn mounts_are_matched_to_kernel_devices() {
+        let root = std::env::temp_dir().join(format!("vitals-block-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let class = root.join("class");
+        for (dir, iostats) in [("dm-0", "1"), ("sda", "0")] {
+            fs::create_dir_all(class.join(dir).join("queue")).unwrap();
+            fs::write(class.join(dir).join("queue/iostats"), iostats).unwrap();
+            fs::write(class.join(dir).join("stat"), "1 0 2 0 1 0 4 0 0 7 0").unwrap();
+        }
+        fs::write(root.join("dm-0"), "").unwrap();
+        fs::write(root.join("unknown"), "").unwrap();
+        std::os::unix::fs::symlink("dm-0", root.join("vg-root")).unwrap();
+        let name = |f: &str| block_name(root.join(f).to_str().unwrap(), &class);
+        let names = [name("vg-root"), name("dm-0"), name("unknown"), name("gone")];
+        let counts = [block_count(&class.join("dm-0")), block_count(&class.join("sda"))];
+        let list = mounts(
+            "tank /tank zfs rw 0 0
+/dev/vitals-gone / btrfs rw,subvol=/@ 0 0
+/dev/vitals-gone /proc btrfs rw,subvol=/@home 0 0
+/dev/vitals-gone /a\\040b btrfs rw 0 0
+/dev/vitals-other /sys ext4 rw 0 0
+/dev/loop0 /dev squashfs ro 0 0",
+            &class,
+        );
+        fs::remove_dir_all(&root).unwrap();
+
+        let dm = Some("dm-0".to_string());
+        assert_eq!(names, [dm.clone(), dm, None, None]);
+        assert_eq!(counts, [Some([1024, 2048, 7]), None]);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].path.as_str(), &list[0].block), ("/", &None));
+        assert_eq!(list[0].shared, ["/a b", "/proc"]);
+        // Two devices that can't be matched aren't the same device.
+        assert!(list[1].shared.is_empty() && list[1].activity.is_none());
     }
     #[test]
     fn gpu_names_match_device_and_revision() {
