@@ -15,12 +15,14 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
 - `GET /api/history` returns the last 15 minutes; `GET /api/stream` is live
   server-sent events (`tick` every second, `procs` about every two).
 - `/` is the whole machine on one page; `/cpu`, `/memory`, `/disk`, `/network`,
-  `/temperature` and `/processes` go deeper.
+  `/temperature`, `/gpu` and `/processes` go deeper.
 - The main screen is a grid: **Edit layout** moves, resizes, adds and removes
   panels. Layout and settings are kept per browser and can be exported.
 - History is in memory and restarts empty. Processes are only scanned while
   someone has the page open. Per-process graphs are collected in the browser,
   so they start when the page opens.
+- GPU load, memory, power and clocks come from the `amdgpu` driver. A sleeping
+  GPU is left alone and shown as asleep. NVIDIA is not supported.
 - There is no login, and command lines are visible. It listens on localhost
   only and refuses unknown hostnames; see `vitals --help` before changing that.
 

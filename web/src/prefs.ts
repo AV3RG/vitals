@@ -102,6 +102,8 @@ export const cpuShare = (v: number) => (active.cpuScale === "machine" ? v / thre
 export const procCpu = (v: number) => pct(cpuShare(v));
 export const temp = (v: number) => (active.tempUnit === "f" ? `${Math.round(v * 1.8 + 32)}°F` : `${Math.round(v)}°C`);
 export const rpm = (v: number) => `${Math.round(v).toLocaleString()} RPM`;
+export const watts = (v: number) => `${v > 0 && v < 9.95 ? v.toFixed(1) : Math.round(v)} W`;
+export const mhz = (v: number) => `${Math.round(v).toLocaleString()} MHz`;
 export const ms = (v: number) => `${v > 0 && v < 10 ? v.toFixed(1) : Math.round(v)} ms`;
 export const clock = (t: number) =>
   new Date(t).toLocaleTimeString(undefined, active.clock === "auto" ? {} : { hour12: active.clock === "12" });

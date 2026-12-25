@@ -2,8 +2,8 @@ import { CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
 import { ProcessCountsPanel } from "./ProcessCounts";
 import { Meter, type Series, SmallCharts, TimeChart } from "./charts";
-import { type Iface, type Point, type Proc, type Snapshot, diagnose, ifaceRate, nameSensors } from "./data";
-import { type Prefs, type SetPrefs, bytes, duration, memBase, ms, netRate, pct, procCpu, rate, rpm, temp } from "./prefs";
+import { type Gpu, type Iface, type Point, type Proc, type Snapshot, diagnose, ifaceRate, nameSensors } from "./data";
+import { type Prefs, type SetPrefs, bytes, duration, memBase, mhz, ms, netRate, pct, procCpu, rate, rpm, temp, watts } from "./prefs";
 import { Link, type Page } from "./router";
 
 export interface ViewProps { snap: Snapshot; points: Point[]; procs: Proc[] | null; minutes: number }
@@ -77,7 +77,19 @@ function useTempSeries(snap: Snapshot) {
   );
 }
 
-function Facts({ items }: { items: [string, string | null | undefined][] }) {
+/** Load of the first three GPUs; all of them are on the GPU page. */
+function useGpuSeries(snap: Snapshot) {
+  const picked = snap.gpus.filter((g) => g.supported).slice(0, 3).map((g) => `${g.name}\t${g.id}\t${g.asleep ? "Asleep" : "–"}`).join("\n");
+  return useMemo<Series[]>(
+    () => picked.split("\n").filter(Boolean).map((line, i) => {
+      const [label, id, none] = line.split("\t");
+      return { label, none, slot: (i + 1) as 1 | 2 | 3, get: (p) => p.gpus[id]?.busy };
+    }),
+    [picked],
+  );
+}
+
+function Facts({ items }: { items: [string, string | false | null | undefined][] }) {
   return <dl className="facts">{items.filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>;
 }
 
@@ -146,11 +158,11 @@ function Storage({ snap, link }: { snap: Snapshot; link?: boolean }) {
 function GraphicsAndBattery({ snap }: { snap: Snapshot }) {
   return (
     <section className="panel">
-      <header><h2>Graphics and battery</h2></header>
+      <header><h2><Link to="gpu">Graphics and battery</Link></h2></header>
       <table>
         <tbody>
-          {snap.gpus.map((g, i) => (
-            <tr key={i}>
+          {snap.gpus.map((g) => (
+            <tr key={g.id}>
               <td>{g.name}</td>
               <td className="n">{g.asleep ? <span className="dim">Asleep</span> : <>
                 {g.busy != null && pct(g.busy)}
@@ -266,6 +278,8 @@ const Temperatures = ({ snap, ...c }: ChartView) =>
   <TimeChart {...c} title="Temperature" series={useTempSeries(snap)} format={temp} max={100} />;
 const Fans = ({ snap, ...c }: ChartView) =>
   <TimeChart {...c} title="Fan speed" series={useFanSeries(snap)} format={rpm} floor={1000} />;
+const GpuLoad = ({ snap, ...c }: ChartView) =>
+  <TimeChart {...c} title="GPU" series={useGpuSeries(snap)} format={pct} max={100} hint="How busy each GPU is" />;
 const Threads = ({ snap, points, minutes }: ChartView) => (
   <SmallCharts points={points} minutes={minutes} title="Usage by thread" format={pct} items={snap.core_mhz.map((mhz, i) => ({
     key: String(i), name: `Thread ${i}`, note: mhz > 0 ? `${(mhz / 1000).toFixed(1)} GHz` : undefined, get: (p) => p.threads[i],
@@ -276,6 +290,48 @@ const SensorCharts = ({ snap, points, minutes }: ChartView) => (
     key: s.id, name: s.name, note: `${s.chip} ${s.label}`, get: (p) => p.temps[s.id],
   }))} />
 );
+
+const GPU_CHARTS = [
+  { key: "busy", title: "Load", format: pct, max: 100 },
+  { key: "vram", title: "Video memory", label: "In use", format: bytes, floor: 1e8 },
+  { key: "watts", title: "Power", format: watts, floor: 10, hint: "As the driver reports it. For integrated graphics this can cover the whole processor." },
+  { key: "temp", title: "Temperature", format: temp, max: 100 },
+] as const;
+const both = (used: number | null, total: number | null) => used != null && total != null && `${bytes(used)} of ${bytes(total)}`;
+const maybe = (v: number | null, format: (v: number) => string) => v != null && format(v);
+
+function GpuDetail({ gpu, points, minutes }: Pick<ViewProps, "points" | "minutes"> & { gpu: Gpu }) {
+  const { id, asleep } = gpu;
+  const charts = useMemo(() => GPU_CHARTS.map(({ key, ...c }) => ({
+    ...c, key, series: [{ label: "label" in c ? c.label : c.title, none: asleep ? "Asleep" : undefined, slot: 1, get: (p) => p.gpus[id]?.[key] }] satisfies Series[],
+  })), [id, asleep]);
+  // Asleep, there's no telling what it reports, so keep every graph.
+  const shown = charts.filter((c) => gpu.supported && (asleep || points.some((p) => p.gpus[id]?.[c.key] != null)));
+  return (
+    <section className="gpu">
+      <h2>{gpu.name}</h2>
+      <Facts items={[
+        ["State", asleep ? "Asleep to save power" : "Awake"],
+        ["Load", maybe(gpu.busy, pct)],
+        ["Video memory", both(gpu.vram_used, gpu.vram_total)],
+        ["Shared memory", both(gpu.gtt_used, gpu.gtt_total)],
+        ["Power", maybe(gpu.watts, watts)],
+        ["Core clock", maybe(gpu.core_mhz, mhz)],
+        ["Memory clock", maybe(gpu.mem_mhz, mhz)],
+        ["Temperature", maybe(gpu.temp, temp)],
+        ["Hotspot", maybe(gpu.temp_hotspot, temp)],
+        ["Memory temperature", maybe(gpu.temp_mem, temp)],
+        ["Address", id],
+      ]} />
+      {shown.length > 0 && (
+        <div className="panels two">
+          {shown.map(({ key, ...c }) => <TimeChart key={key} {...c} points={points} minutes={minutes} unit={key === "vram" ? memBase() : undefined} />)}
+        </div>
+      )}
+      {!gpu.supported && <p className="dim">This GPU's driver doesn't provide readings that Vitals can show.</p>}
+    </section>
+  );
+}
 
 interface Panel { name: string; w: number; h: number; minW?: number; minH?: number; has?: (s: Snapshot) => boolean; render: (v: ViewProps) => ReactNode }
 const chartOf = ({ points, minutes }: ViewProps) => ({ points, minutes });
@@ -292,6 +348,7 @@ export const PANELS: Record<string, Panel> = {
   network: chart("Network", (v) => <TimeChart {...chartOf(v)} to="network" title="Network" series={NET} format={netRate} floor={1.25e5} hint="Physical interfaces only" />),
   temperature: chart("Temperature", (v) => <Temperatures {...chartOf(v)} snap={v.snap} to="temperature" />, (s) => s.temps.length > 0),
   fans: chart("Fan speed", (v) => <Fans {...chartOf(v)} snap={v.snap} to="temperature" />, (s) => s.fans.length > 0),
+  gpu: chart("GPU", (v) => <GpuLoad {...chartOf(v)} snap={v.snap} to="gpu" />, (s) => s.gpus.some((g) => g.supported)),
   latency: chart("Disk response time", (v) => <TimeChart {...chartOf(v)} to="disk" title="Disk response time" series={LATENCY} format={ms} floor={5} hint="Average time per request, including queueing" />),
   "top-cpu": { name: "Top applications by CPU", w: 6, h: 21, minW: 4, minH: 8, render: (v) => <TopApps title="Top applications by CPU" procs={v.procs} by={byCpu} /> },
   "top-memory": { name: "Top applications by memory", w: 6, h: 21, minW: 4, minH: 8, render: (v) => <TopApps title="Top applications by memory" procs={v.procs} by={byMemory} /> },
@@ -364,6 +421,10 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
           <SensorCharts {...v} />
         </>
       );
+    case "gpu":
+      return snap.gpus.length
+        ? snap.gpus.map((g) => <GpuDetail key={g.id} gpu={g} points={points} minutes={v.minutes} />)
+        : <p className="empty">Nothing to show. No GPU was found on this machine.</p>;
     default:
       return null;
   }

@@ -14,6 +14,8 @@ export interface Point {
   cpu_temp: number | null;
   temps: Record<string, number>;
   fans: number[];
+  /** Keyed by GPU id; a sleeping GPU has no entry. */
+  gpus: Record<string, { busy: number | null; vram: number | null; watts: number | null; temp: number | null }>;
   psi_cpu: number; psi_mem: number; psi_io: number;
 }
 interface Psi { some10: number; some60: number; full60: number }
@@ -24,6 +26,12 @@ export interface Iface {
   physical: boolean; kind: string | null; state: string; speed: number | null;
   ipv4: string[]; ipv6: string[]; since: number;
 }
+export interface Gpu {
+  id: string; name: string; supported: boolean; asleep: boolean; busy: number | null;
+  vram_used: number | null; vram_total: number | null; gtt_used: number | null; gtt_total: number | null;
+  watts: number | null; core_mhz: number | null; mem_mhz: number | null;
+  temp: number | null; temp_hotspot: number | null; temp_mem: number | null;
+}
 export interface Snapshot {
   host: string; kernel: string; cpu_model: string; uptime: number;
   load: number[]; cores: number[]; core_mhz: number[]; max_mhz: number;
@@ -31,7 +39,7 @@ export interface Snapshot {
   psi_cpu: Psi; psi_mem: Psi; psi_io: Psi;
   temps: Sensor[]; fans: Sensor[];
   mounts: { path: string; device: string; total: number; used: number }[];
-  gpus: { name: string; asleep: boolean; busy: number | null; vram_used: number | null; vram_total: number | null }[];
+  gpus: Gpu[];
   battery: { percent: number; status: string; watts: number | null; health: number | null } | null;
   ifaces: Iface[];
   power_profile: string | null; governor: string | null;
