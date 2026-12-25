@@ -14,6 +14,13 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
 - `src/sample.rs` reads the system; `src/main.rs` serves it.
 - `GET /api/history` returns the last 15 minutes; `GET /api/stream` is live
   server-sent events (`tick` every second, `procs` about every two).
+- `GET /api/now` returns the newest reading once, in the same shape as a `tick`,
+  for scripts and status bars. It answers 503 until the first sample. Processes
+  are left out: listing them needs a costly scan that only runs for viewers, and
+  command lines are sensitive.
+  ```sh
+  curl -sf http://127.0.0.1:40300/api/now | jq '.point.cpu, .snap.mem_available'
+  ```
 - `/` is the whole machine on one page; `/cpu`, `/memory`, `/disk`, `/network`,
   `/temperature`, `/gpu` and `/processes` go deeper.
 - The main screen is a grid: **Edit layout** moves, resizes, adds and removes
