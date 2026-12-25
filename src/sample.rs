@@ -1,0 +1,689 @@
+//! Reads system state from /proc and /sys. Nothing here writes or signals.
+use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const SECTOR: u64 = 512;
+
+fn read(p: impl AsRef<Path>) -> Option<String> {
+    fs::read_to_string(p).ok().map(|s| s.trim_end().to_string())
+}
+fn num<T: std::str::FromStr>(p: impl AsRef<Path>) -> Option<T> {
+    read(p)?.trim().parse().ok()
+}
+fn dirs(p: impl AsRef<Path>) -> Vec<PathBuf> {
+    let mut v: Vec<_> = fs::read_dir(p)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    v.sort();
+    v
+}
+fn base(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+/// Reading sensors of a sleeping GPU can wake it, so callers check this first.
+fn asleep(device: &Path) -> bool {
+    matches!(
+        read(device.join("power/runtime_status")).as_deref(),
+        Some("suspended" | "suspending")
+    )
+}
+
+/// One history sample; this is what the charts plot.
+#[derive(Clone, Serialize, Default)]
+pub struct Point {
+    pub t: u64,
+    pub cpu: f64,
+    pub user: f64,
+    pub system: f64,
+    pub iowait: f64,
+    /// Busy percent of each thread, rounded to keep 15 minutes of history small.
+    pub threads: Vec<u8>,
+    pub load1: f64,
+    pub mem_used: u64,
+    pub swap_used: u64,
+    pub swap_in: f64,
+    pub swap_out: f64,
+    pub disk_read: f64,
+    pub disk_write: f64,
+    pub disk_wait_ms: f64,
+    pub disk_util: f64,
+    pub net_rx: f64,
+    pub net_tx: f64,
+    pub cpu_temp: Option<f64>,
+    pub fans: Vec<u32>,
+    pub psi_cpu: f64,
+    pub psi_mem: f64,
+    pub psi_io: f64,
+}
+
+#[derive(Clone, Serialize, Default)]
+pub struct Psi {
+    pub some10: f64,
+    pub some60: f64,
+    pub full60: f64,
+}
+#[derive(Clone, Serialize)]
+pub struct Sensor {
+    pub chip: String,
+    pub label: String,
+    pub value: f64,
+}
+#[derive(Clone, Serialize)]
+pub struct Mount {
+    pub path: String,
+    pub device: String,
+    pub total: u64,
+    pub used: u64,
+}
+#[derive(Clone, Serialize)]
+pub struct Gpu {
+    pub name: String,
+    pub asleep: bool,
+    pub busy: Option<f64>,
+    pub vram_used: Option<u64>,
+    pub vram_total: Option<u64>,
+}
+#[derive(Clone, Serialize)]
+pub struct Battery {
+    pub percent: f64,
+    pub status: String,
+    pub watts: Option<f64>,
+    pub health: Option<f64>,
+}
+#[derive(Clone, Serialize)]
+pub struct Iface {
+    pub name: String,
+    pub rx: f64,
+    pub tx: f64,
+}
+#[derive(Clone, Serialize, Default)]
+pub struct Snapshot {
+    pub host: String,
+    pub kernel: String,
+    pub cpu_model: String,
+    pub uptime: f64,
+    pub load: [f64; 3],
+    pub cores: Vec<f64>,
+    pub core_mhz: Vec<f64>,
+    pub max_mhz: f64,
+    pub mem_total: u64,
+    pub mem_available: u64,
+    pub mem_cached: u64,
+    pub swap_total: u64,
+    pub psi_cpu: Psi,
+    pub psi_mem: Psi,
+    pub psi_io: Psi,
+    pub temps: Vec<Sensor>,
+    pub fans: Vec<Sensor>,
+    pub mounts: Vec<Mount>,
+    pub gpus: Vec<Gpu>,
+    pub battery: Option<Battery>,
+    pub ifaces: Vec<Iface>,
+    pub power_profile: Option<String>,
+    pub governor: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Proc {
+    pub pid: u32,
+    pub ppid: u32,
+    pub name: String,
+    pub cmd: String,
+    pub cwd: Option<String>,
+    pub user: String,
+    pub state: char,
+    /// Percent of one hardware thread, as in top: 200 means two threads busy.
+    pub cpu: f64,
+    pub rss: u64,
+    pub swap: u64,
+    pub threads: u32,
+    pub nice: i32,
+    /// None when the kernel won't let us read another user's I/O counters.
+    pub read: Option<f64>,
+    pub write: Option<f64>,
+    pub age: f64,
+}
+
+pub struct Stat {
+    pub name: String,
+    pub state: char,
+    pub ppid: u32,
+    pub ticks: u64,
+    pub nice: i32,
+    pub threads: u32,
+    pub start: u64,
+    pub rss_pages: u64,
+}
+/// The name in /proc/PID/stat may itself contain spaces and parentheses.
+pub fn parse_stat(s: &str) -> Option<Stat> {
+    let (open, close) = (s.find('(')?, s.rfind(')')?);
+    let f: Vec<&str> = s.get(close + 1..)?.split_whitespace().collect();
+    let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok());
+    Some(Stat {
+        name: s.get(open + 1..close)?.to_string(),
+        state: f.first()?.chars().next()?,
+        ppid: n(1)? as u32,
+        ticks: n(11)? + n(12)?,
+        nice: f.get(16)?.parse().ok()?,
+        threads: n(17)? as u32,
+        start: n(19)?,
+        rss_pages: n(21)?,
+    })
+}
+pub fn parse_psi(s: &str) -> Psi {
+    let get = |kind: &str, key: &str| {
+        s.lines()
+            .find(|l| l.starts_with(kind))
+            .and_then(|l| l.split_whitespace().find_map(|w| w.strip_prefix(key)))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0)
+    };
+    Psi {
+        some10: get("some", "avg10="),
+        some60: get("some", "avg60="),
+        full60: get("full", "avg60="),
+    }
+}
+/// Fields: user nice system idle iowait irq softirq steal.
+fn parse_cpu(s: &str) -> Vec<[u64; 8]> {
+    s.lines()
+        .take_while(|l| l.starts_with("cpu"))
+        .map(|l| {
+            let mut a = [0; 8];
+            for (slot, v) in a.iter_mut().zip(l.split_whitespace().skip(1)) {
+                *slot = v.parse().unwrap_or(0);
+            }
+            a
+        })
+        .collect()
+}
+/// Percentages of (busy, user, system, iowait) between two readings.
+pub fn cpu_pct(a: &[u64; 8], b: &[u64; 8]) -> (f64, f64, f64, f64) {
+    let d: Vec<f64> = a.iter().zip(b).map(|(x, y)| y.saturating_sub(*x) as f64).collect();
+    let total: f64 = d.iter().sum();
+    if total == 0.0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let p = |v: f64| v / total * 100.0;
+    (
+        p(total - d[3] - d[4]),
+        p(d[0] + d[1]),
+        p(d[2] + d[5] + d[6]),
+        p(d[4]),
+    )
+}
+
+#[derive(Default, Clone)]
+struct Counters {
+    cpu: Vec<[u64; 8]>,
+    swap_in: u64,
+    swap_out: u64,
+    /// read bytes, write bytes, operations, time in ops (ms), busy time (ms)
+    disk: [u64; 5],
+    net: HashMap<String, (u64, u64)>,
+}
+struct Cached {
+    start: u64,
+    name: String,
+    cmd: String,
+    cwd: Option<String>,
+    scans: u32,
+}
+#[derive(Clone, Copy)]
+struct ProcCount {
+    start: u64,
+    ticks: u64,
+    read: Option<u64>,
+    write: Option<u64>,
+}
+
+pub struct Sampler {
+    prev: Option<(Instant, Counters)>,
+    prev_procs: Option<(Instant, HashMap<u32, ProcCount>)>,
+    cache: HashMap<u32, Cached>,
+    users: HashMap<u32, String>,
+    page: u64,
+    hz: f64,
+    host: String,
+    kernel: String,
+    cpu_model: String,
+    max_mhz: f64,
+}
+
+impl Sampler {
+    pub fn new() -> Self {
+        use nix::unistd::{SysconfVar, sysconf};
+        let conf = |v, d| sysconf(v).ok().flatten().unwrap_or(d) as u64;
+        let users = read("/etc/passwd")
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<_> = l.split(':').collect();
+                Some((f.get(2)?.parse().ok()?, f[0].to_string()))
+            })
+            .collect();
+        let cpu_model = read("/proc/cpuinfo")
+            .unwrap_or_default()
+            .lines()
+            .find(|l| l.starts_with("model name"))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim().to_string())
+            .unwrap_or_default();
+        Self {
+            prev: None,
+            prev_procs: None,
+            cache: HashMap::new(),
+            users,
+            page: conf(SysconfVar::PAGE_SIZE, 4096),
+            hz: conf(SysconfVar::CLK_TCK, 100) as f64,
+            host: read("/proc/sys/kernel/hostname").unwrap_or_default(),
+            kernel: read("/proc/sys/kernel/osrelease").unwrap_or_default(),
+            cpu_model,
+            max_mhz: num::<f64>("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+                .unwrap_or(0.0)
+                / 1000.0,
+        }
+    }
+
+    fn counters(&self) -> Counters {
+        let mut c = Counters {
+            cpu: parse_cpu(&read("/proc/stat").unwrap_or_default()),
+            ..Default::default()
+        };
+        for l in read("/proc/vmstat").unwrap_or_default().lines() {
+            match l.split_once(' ') {
+                Some(("pswpin", v)) => c.swap_in = v.parse().unwrap_or(0) * self.page,
+                Some(("pswpout", v)) => c.swap_out = v.parse().unwrap_or(0) * self.page,
+                _ => {}
+            }
+        }
+        // Entries with a `device` link are real hardware; this skips loop, dm and
+        // zram disks, plus bridges and veths, which would count traffic twice.
+        for d in dirs("/sys/block").iter().filter(|d| d.join("device").exists()) {
+            let s = read(d.join("stat")).unwrap_or_default();
+            let f: Vec<u64> = s.split_whitespace().map(|v| v.parse().unwrap_or(0)).collect();
+            if f.len() >= 10 {
+                let add = [f[2] * SECTOR, f[6] * SECTOR, f[0] + f[4], f[3] + f[7], f[9]];
+                c.disk.iter_mut().zip(add).for_each(|(a, b)| *a += b);
+            }
+        }
+        for d in dirs("/sys/class/net").iter().filter(|d| d.join("device").exists()) {
+            let s = d.join("statistics");
+            c.net.insert(
+                base(d),
+                (
+                    num(s.join("rx_bytes")).unwrap_or(0),
+                    num(s.join("tx_bytes")).unwrap_or(0),
+                ),
+            );
+        }
+        c
+    }
+
+    pub fn system(&mut self) -> (Point, Snapshot) {
+        let now = Instant::now();
+        let cur = self.counters();
+        let (secs, old) = match self.prev.take() {
+            Some((t, c)) => (now.duration_since(t).as_secs_f64().max(0.001), c),
+            None => (1.0, cur.clone()),
+        };
+        let rate = |a: u64, b: u64| b.saturating_sub(a) as f64 / secs;
+
+        let pct: Vec<_> = old.cpu.iter().zip(&cur.cpu).map(|(a, b)| cpu_pct(a, b)).collect();
+        let (cpu, user, system, iowait) = pct.first().copied().unwrap_or_default();
+        let ops = cur.disk[2].saturating_sub(old.disk[2]);
+        let mut ifaces: Vec<Iface> = cur
+            .net
+            .iter()
+            .map(|(name, &(rx, tx))| {
+                let &(orx, otx) = old.net.get(name).unwrap_or(&(rx, tx));
+                Iface { name: name.clone(), rx: rate(orx, rx), tx: rate(otx, tx) }
+            })
+            .collect();
+        ifaces.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let mem: HashMap<String, u64> = read("/proc/meminfo")
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                let kb: u64 = v.split_whitespace().next()?.parse().ok()?;
+                Some((k.to_string(), kb * 1024))
+            })
+            .collect();
+        let m = |k: &str| mem.get(k).copied().unwrap_or(0);
+        let mut load = [0.0; 3];
+        for (slot, v) in load
+            .iter_mut()
+            .zip(read("/proc/loadavg").unwrap_or_default().split_whitespace())
+        {
+            *slot = v.parse().unwrap_or(0.0);
+        }
+        let psi = |k: &str| parse_psi(&read(format!("/proc/pressure/{k}")).unwrap_or_default());
+        let (psi_cpu, psi_mem, psi_io) = (psi("cpu"), psi("memory"), psi("io"));
+        let (temps, fans) = sensors();
+        let cpu_temp = temps
+            .iter()
+            .find(|s| matches!(s.chip.as_str(), "k10temp" | "zenpower" | "coretemp"))
+            .or_else(|| temps.iter().find(|s| s.chip == "acpitz"))
+            .map(|s| s.value);
+        let ncpu = cur.cpu.len().saturating_sub(1);
+
+        let point = Point {
+            t: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            cpu,
+            user,
+            system,
+            iowait,
+            threads: pct.iter().skip(1).map(|p| p.0.round() as u8).collect(),
+            load1: load[0],
+            mem_used: m("MemTotal").saturating_sub(m("MemAvailable")),
+            swap_used: m("SwapTotal").saturating_sub(m("SwapFree")),
+            swap_in: rate(old.swap_in, cur.swap_in),
+            swap_out: rate(old.swap_out, cur.swap_out),
+            disk_read: rate(old.disk[0], cur.disk[0]),
+            disk_write: rate(old.disk[1], cur.disk[1]),
+            disk_wait_ms: if ops == 0 {
+                0.0
+            } else {
+                cur.disk[3].saturating_sub(old.disk[3]) as f64 / ops as f64
+            },
+            disk_util: (rate(old.disk[4], cur.disk[4]) / 10.0).min(100.0),
+            net_rx: ifaces.iter().map(|i| i.rx).sum(),
+            net_tx: ifaces.iter().map(|i| i.tx).sum(),
+            cpu_temp,
+            fans: fans.iter().map(|f| f.value as u32).collect(),
+            psi_cpu: psi_cpu.some10,
+            psi_mem: psi_mem.some10,
+            psi_io: psi_io.some10,
+        };
+        let snap = Snapshot {
+            host: self.host.clone(),
+            kernel: self.kernel.clone(),
+            cpu_model: self.cpu_model.clone(),
+            uptime: read("/proc/uptime")
+                .and_then(|s| s.split(' ').next()?.parse().ok())
+                .unwrap_or(0.0),
+            load,
+            cores: pct.iter().skip(1).map(|p| p.0).collect(),
+            core_mhz: (0..ncpu)
+                .map(|i| {
+                    num::<f64>(format!(
+                        "/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq"
+                    ))
+                    .unwrap_or(0.0)
+                        / 1000.0
+                })
+                .collect(),
+            max_mhz: self.max_mhz,
+            mem_total: m("MemTotal"),
+            mem_available: m("MemAvailable"),
+            mem_cached: m("Cached") + m("Buffers") + m("SReclaimable"),
+            swap_total: m("SwapTotal"),
+            psi_cpu,
+            psi_mem,
+            psi_io,
+            temps,
+            fans,
+            mounts: mounts(),
+            gpus: gpus(),
+            battery: battery(),
+            ifaces,
+            power_profile: read("/sys/firmware/acpi/platform_profile"),
+            governor: read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
+        };
+        self.prev = Some((now, cur));
+        (point, snap)
+    }
+
+    /// Whether the last process scan is recent enough to compute rates from.
+    pub fn procs_primed(&self) -> bool {
+        self.prev_procs.as_ref().is_some_and(|(t, _)| t.elapsed().as_secs() < 10)
+    }
+
+    pub fn procs(&mut self) -> Vec<Proc> {
+        let now = Instant::now();
+        let uptime: f64 = read("/proc/uptime")
+            .and_then(|s| s.split(' ').next()?.parse().ok())
+            .unwrap_or(0.0);
+        let old = self.prev_procs.take();
+        let mut counts = HashMap::new();
+        let mut out = Vec::new();
+        for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            let dir = entry.path();
+            // A process can exit at any point during the scan; just skip it.
+            let Some(st) = fs::read(dir.join("stat"))
+                .ok()
+                .and_then(|b| parse_stat(&String::from_utf8_lossy(&b)))
+            else {
+                continue;
+            };
+            let uid = entry.metadata().map(|m| m.uid()).unwrap_or(0);
+            let io = read(dir.join("io"));
+            let iof = |k: &str| {
+                io.as_ref()?.lines().find_map(|l| l.strip_prefix(k))?.trim().parse::<u64>().ok()
+            };
+            let count = ProcCount {
+                start: st.start,
+                ticks: st.ticks,
+                read: iof("read_bytes:"),
+                write: iof("write_bytes:"),
+            };
+            let prev = old.as_ref().and_then(|(t, m)| {
+                let p = m.get(&pid).filter(|p| p.start == st.start)?;
+                Some((now.duration_since(*t).as_secs_f64().max(0.001), *p))
+            });
+            let rate = |f: fn(&ProcCount) -> Option<u64>| {
+                let v = f(&count)?;
+                Some(prev.map_or(0.0, |(s, p)| {
+                    v.saturating_sub(f(&p).unwrap_or(v)) as f64 / s
+                }))
+            };
+            let stale = self
+                .cache
+                .get(&pid)
+                .is_none_or(|c| c.start != st.start || c.name != st.name || c.scans >= 10);
+            if stale {
+                let raw = fs::read(dir.join("cmdline")).unwrap_or_default();
+                let cmd: String = String::from_utf8_lossy(&raw)
+                    .replace('\0', " ")
+                    .trim()
+                    .chars()
+                    .take(600)
+                    .collect();
+                self.cache.insert(
+                    pid,
+                    Cached {
+                        start: st.start,
+                        name: st.name.clone(),
+                        cmd,
+                        cwd: fs::read_link(dir.join("cwd"))
+                            .ok()
+                            .map(|p| p.to_string_lossy().into_owned()),
+                        scans: 0,
+                    },
+                );
+            }
+            let swap = read(dir.join("status"))
+                .and_then(|s| {
+                    s.lines()
+                        .find_map(|l| l.strip_prefix("VmSwap:"))?
+                        .split_whitespace()
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .unwrap_or(0)
+                * 1024;
+            let c = self.cache.get_mut(&pid).expect("inserted above");
+            c.scans += 1;
+            out.push(Proc {
+                pid,
+                ppid: st.ppid,
+                name: st.name,
+                cmd: c.cmd.clone(),
+                cwd: c.cwd.clone(),
+                user: self.users.get(&uid).cloned().unwrap_or_else(|| uid.to_string()),
+                state: st.state,
+                cpu: prev.map_or(0.0, |(s, p)| {
+                    st.ticks.saturating_sub(p.ticks) as f64 / self.hz / s * 100.0
+                }),
+                rss: st.rss_pages * self.page,
+                swap,
+                threads: st.threads,
+                nice: st.nice,
+                read: rate(|c| c.read),
+                write: rate(|c| c.write),
+                age: (uptime - st.start as f64 / self.hz).max(0.0),
+            });
+            counts.insert(pid, count);
+        }
+        self.cache.retain(|pid, _| counts.contains_key(pid));
+        self.prev_procs = Some((now, counts));
+        out.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+        out
+    }
+}
+
+fn sensors() -> (Vec<Sensor>, Vec<Sensor>) {
+    let (mut temps, mut fans) = (vec![], vec![]);
+    for h in dirs("/sys/class/hwmon") {
+        if asleep(&h.join("device")) {
+            continue;
+        }
+        let chip = read(h.join("name")).unwrap_or_default();
+        for f in dirs(&h) {
+            let file = base(&f);
+            let Some(id) = file.strip_suffix("_input") else { continue };
+            let (list, scale) = if id.starts_with("temp") {
+                (&mut temps, 1000.0)
+            } else if id.starts_with("fan") {
+                (&mut fans, 1.0)
+            } else {
+                continue;
+            };
+            if let Some(v) = num::<f64>(&f) {
+                let label = read(h.join(format!("{id}_label"))).unwrap_or_else(|| id.to_string());
+                list.push(Sensor { chip: chip.clone(), label, value: v / scale });
+            }
+        }
+    }
+    (temps, fans)
+}
+
+fn mounts() -> Vec<Mount> {
+    let mut seen = std::collections::HashSet::new();
+    read("/proc/self/mounts")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split(' ');
+            let (device, path) = (f.next()?, f.next()?);
+            if !device.starts_with("/dev/")
+                || device.starts_with("/dev/loop")
+                || !seen.insert(device.to_string())
+            {
+                return None;
+            }
+            let path = path.replace("\\040", " ");
+            let s = nix::sys::statvfs::statvfs(path.as_str()).ok()?;
+            let frag = s.fragment_size();
+            // As df does: blocks reserved for root count as neither used nor free.
+            let used = (s.blocks() - s.blocks_free()) * frag;
+            Some(Mount {
+                path,
+                device: device.to_string(),
+                total: used + s.blocks_available() * frag,
+                used,
+            })
+        })
+        .collect()
+}
+
+fn gpus() -> Vec<Gpu> {
+    dirs("/sys/class/drm")
+        .iter()
+        .filter(|p| {
+            base(p).strip_prefix("card").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(|p| {
+            let d = p.join("device");
+            let sleeping = asleep(&d);
+            let vendor = match read(d.join("vendor")).as_deref() {
+                Some("0x1002") => "AMD",
+                Some("0x10de") => "NVIDIA",
+                Some("0x8086") => "Intel",
+                _ => "GPU",
+            };
+            let kind = match read(d.join("boot_vga")).as_deref() {
+                Some("1") => "primary",
+                _ => "secondary",
+            };
+            let get = |f: &str| if sleeping { None } else { num::<u64>(d.join(f)) };
+            Gpu {
+                name: format!("{vendor} {kind}"),
+                asleep: sleeping,
+                busy: get("gpu_busy_percent").map(|v| v as f64),
+                vram_used: get("mem_info_vram_used"),
+                vram_total: get("mem_info_vram_total"),
+            }
+        })
+        .collect()
+}
+
+fn battery() -> Option<Battery> {
+    let b = dirs("/sys/class/power_supply")
+        .into_iter()
+        .find(|p| base(p).starts_with("BAT"))?;
+    let full = num::<f64>(b.join("energy_full"));
+    let design = num::<f64>(b.join("energy_full_design")).filter(|d| *d > 0.0);
+    Some(Battery {
+        percent: num(b.join("capacity"))?,
+        status: read(b.join("status")).unwrap_or_default(),
+        watts: num::<f64>(b.join("power_now")).map(|v| v / 1e6),
+        health: full.zip(design).map(|(f, d)| f / d * 100.0),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stat_survives_odd_names() {
+        let s = "42 (a) b (c)) S 7 1 1 0 -1 0 0 0 0 0 30 12 0 0 20 -5 3 0 999 1000 55 0";
+        let p = parse_stat(s).unwrap();
+        assert_eq!((p.name.as_str(), p.state, p.ppid), ("a) b (c)", 'S', 7));
+        assert_eq!((p.ticks, p.nice, p.threads), (42, -5, 3));
+        assert_eq!((p.start, p.rss_pages), (999, 55));
+        assert!(parse_stat("garbage").is_none());
+        assert!(parse_stat(")(").is_none());
+    }
+    #[test]
+    fn iowait_is_not_busy() {
+        let (busy, user, system, iowait) =
+            cpu_pct(&[0; 8], &[30, 10, 10, 30, 20, 0, 0, 0]);
+        assert_eq!((busy, user, system, iowait), (50.0, 40.0, 10.0, 20.0));
+        assert_eq!(cpu_pct(&[5; 8], &[5; 8]).0, 0.0);
+    }
+    #[test]
+    fn psi_fields() {
+        let p = parse_psi(
+            "some avg10=1.50 avg60=2.00 avg300=0 total=1\nfull avg10=0.1 avg60=0.25 avg300=0 total=1",
+        );
+        assert_eq!((p.some10, p.some60, p.full60), (1.5, 2.0, 0.25));
+    }
+}
