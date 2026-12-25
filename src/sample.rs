@@ -188,6 +188,8 @@ pub struct Proc {
     pub read: Option<f64>,
     pub write: Option<f64>,
     pub age: f64,
+    /// Clock ticks after boot. With the PID this identifies a process, as PIDs are reused.
+    pub start: u64,
 }
 
 pub struct Stat {
@@ -683,6 +685,7 @@ impl Sampler {
                 read: rate(|c| c.read),
                 write: rate(|c| c.write),
                 age: (uptime - st.start as f64 / self.hz).max(0.0),
+                start: st.start,
             });
             counts.insert(pid, count);
         }

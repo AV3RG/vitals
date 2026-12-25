@@ -1,19 +1,20 @@
-import { type KeyboardEvent, type PointerEvent, type ReactNode, memo, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type PointerEvent, type ReactNode, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Point } from "./data";
 import { clock, fillMode } from "./prefs";
 import { Link, type Page } from "./router";
 
-export interface Series { label: string; slot: 1 | 2 | 3; get: (p: Point) => number | null | undefined }
-interface ChartProps {
+interface Timed { t: number }
+export interface Series<P = Point> { label: string; slot: 1 | 2 | 3; get: (p: P) => number | null | undefined }
+interface ChartProps<P> {
   title: string;
   hint?: string;
   /** Always shown under the chart, unlike `hint`. */
   note?: string;
   /** Page the title opens. */
   to?: Page;
-  points: Point[];
+  points: P[];
   minutes: number;
-  series: Series[];
+  series: Series<P>[];
   format: (v: number) => string;
   /** Fixed top of the axis; otherwise it fits the data, but never below `floor`. */
   max?: number;
@@ -45,12 +46,12 @@ function useSize() {
 }
 
 /** At most `n` evenly spaced points, always keeping the newest. */
-function thin(points: Point[], n: number) {
+function thin<P>(points: P[], n: number) {
   const step = Math.ceil(points.length / n);
   return step <= 1 ? points : points.filter((_, i) => (points.length - 1 - i) % step === 0);
 }
 
-function linePath(points: Point[], get: Series["get"], x: (t: number) => number, y: (v: number) => number, gap: number) {
+function linePath<P extends Timed>(points: P[], get: Series<P>["get"], x: (t: number) => number, y: (v: number) => number, gap: number) {
   let d = "", last = -Infinity;
   for (const p of points) {
     const v = get(p);
@@ -61,7 +62,7 @@ function linePath(points: Point[], get: Series["get"], x: (t: number) => number,
   return d;
 }
 
-export const TimeChart = memo(function TimeChart(props: ChartProps) {
+export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartProps<P>) {
   const { title, hint, note, to, points, minutes, series, format, floor = 1, unit = 1000 } = props;
   const [ref, { width, H }] = useSize();
   const [hoverT, setHoverT] = useState<number | null>(null);
@@ -78,7 +79,7 @@ export const TimeChart = memo(function TimeChart(props: ChartProps) {
   const gap = Math.max(GAP_MS, ((plotted[1]?.t ?? 0) - (plotted[0]?.t ?? 0)) * 2.5);
 
   const nearest = (t: number) =>
-    visible.reduce<Point | null>((best, p) => (!best || Math.abs(p.t - t) < Math.abs(best.t - t) ? p : best), null);
+    visible.reduce<P | null>((best, p) => (!best || Math.abs(p.t - t) < Math.abs(best.t - t) ? p : best), null);
   const hover = hoverT == null ? null : nearest(hoverT);
   const latest = visible.at(-1);
 
@@ -174,6 +175,35 @@ export const TimeChart = memo(function TimeChart(props: ChartProps) {
       </ul>
       {note && <p className="dim note">{note}</p>}
     </section>
+  );
+}) as <P extends Timed = Point>(props: ChartProps<P>) => ReactNode; // memo() drops the type parameter
+
+/** Line for a table cell. `read` must keep its identity while the data is unchanged; it only runs on screen. */
+export const Sparkline = memo(function Sparkline({ read, minutes, floor, label }: {
+  read: () => { t: number; v: number | null }[]; minutes: number; floor: number; label: (now: number, peak: number) => string;
+}) {
+  const ref = useRef<SVGSVGElement>(null);
+  const [onScreen, setOnScreen] = useState(false);
+  useEffect(() => {
+    const io = new IntersectionObserver((e) => setOnScreen(e[e.length - 1].isIntersecting), { rootMargin: "100px" });
+    io.observe(ref.current!);
+    return () => io.disconnect();
+  }, []);
+  const drawn = useMemo(() => {
+    const points = onScreen ? read() : [];
+    if (!points.length) return null;
+    const end = points[points.length - 1].t, start = end - minutes * 60_000;
+    const peak = Math.max(0, ...points.map((p) => p.v ?? 0));
+    const x = (t: number) => ((t - start) / (end - start)) * 100;
+    const d = linePath(points, (p) => p.v, x, (v) => 100 - (v / Math.max(floor, peak)) * 100, GAP_MS);
+    const first = points.find((p) => p.v != null);
+    const area = first && fillMode() !== "never" && !d.slice(1).includes("M") ? `${d}L100 100L${x(first.t)} 100Z` : null;
+    return { d, area, text: label(points[points.length - 1].v ?? 0, peak) };
+  }, [onScreen, read, minutes, floor, label]);
+  return (
+    <svg ref={ref} className="spark" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={drawn?.text}>
+      {drawn && <><title>{drawn.text}</title>{drawn.area && <path d={drawn.area} className="area" />}<path d={drawn.d} className="line" /></>}
+    </svg>
   );
 });
 
