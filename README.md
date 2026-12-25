@@ -28,8 +28,9 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
 - History is in memory and restarts empty. Processes are only scanned while
   someone has the page open. Per-process graphs are collected in the browser,
   so they start when the page opens.
-- GPU load, memory, power and clocks come from the `amdgpu` driver. A sleeping
-  GPU is left alone and shown as asleep. NVIDIA is not supported.
+- GPU load, memory, power and clocks come from the `amdgpu` driver, as does GPU
+  use by process. A sleeping GPU is left alone and shown as asleep. NVIDIA is
+  not supported. Other users' processes need root to read.
 - There is no login, and command lines are visible. It listens on localhost
   only and refuses unknown hostnames; see `vitals --help` before changing that.
 

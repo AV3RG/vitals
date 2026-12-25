@@ -1,7 +1,7 @@
 import { CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
 import { MemoryBreakdown } from "./MemoryBreakdown";
-import { ProcessCountsPanel } from "./ProcessCounts";
+import { ProcessCountsPanel, isKernel } from "./ProcessCounts";
 import { Meter, type Series, SmallCharts, TimeChart } from "./charts";
 import { type Gpu, type Iface, type Point, type Proc, type Snapshot, diagnose, ifaceRate, nameSensors } from "./data";
 import { type Prefs, type SetPrefs, bytes, duration, memBase, mhz, ms, netRate, pct, procCpu, rate, rpm, temp, watts } from "./prefs";
@@ -331,7 +331,46 @@ const GPU_CHARTS = [
 const both = (used: number | null, total: number | null, format = bytes) => used != null && total != null && `${format(used)} of ${format(total)}`;
 const maybe = (v: number | null, format: (v: number) => string) => v != null && format(v);
 
-function GpuDetail({ gpu, points, minutes }: Pick<ViewProps, "points" | "minutes"> & { gpu: Gpu }) {
+const GPU_NOTE = "GPU is the busiest engine, such as 3D or video. Something shared by several processes counts once.";
+function GpuProcesses({ gpu, procs }: { gpu: Gpu; procs: Proc[] | null }) {
+  // The last scan can be from just before it fell asleep.
+  const users = (gpu.asleep ? [] : procs ?? []).flatMap((p) => p.gpus?.filter((g) => g.id === gpu.id).map((g) => ({ ...g, pid: p.pid, name: p.name })) ?? [])
+    .sort((a, b) => (b.busy ?? 0) - (a.busy ?? 0) || (b.vram ?? 0) - (a.vram ?? 0));
+  const hidden = (procs ?? []).filter((p) => !p.gpus && !isKernel(p)).length;
+  const rows = users.slice(0, 10);
+  return (
+    <section className="panel table-panel">
+      <header><h2>Processes using this GPU</h2><Link to="processes">All processes</Link></header>
+      {rows.length > 0 && (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Name</th><th className="n">GPU</th><th className="n">Video memory</th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.pid}>
+                  <td>{r.name} <span className="pid">{r.pid}</span></td>
+                  <td className="n">{r.busy == null ? <span className="dim">–</span> : pct(r.busy)}</td>
+                  <td className="n">{r.vram == null ? <span className="dim">–</span> : bytes(r.vram)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!rows.length && <p className="empty">{gpu.asleep ? "Not checked while the GPU is asleep." : !procs ? "Scanning processes…" : hidden ? "None that can be read." : "None right now."}</p>}
+      {!gpu.asleep && procs && (
+        <footer>
+          <span>
+            {users.length > rows.length && `Showing ${rows.length} of ${users.length}. `}{GPU_NOTE}
+            {hidden > 0 && ` Processes not listed because they need root to read: ${hidden.toLocaleString()}.`}
+          </span>
+        </footer>
+      )}
+    </section>
+  );
+}
+
+function GpuDetail({ gpu, points, minutes, procs }: Pick<ViewProps, "points" | "minutes" | "procs"> & { gpu: Gpu }) {
   const { id, asleep } = gpu;
   const charts = useMemo(() => GPU_CHARTS.map(({ key, ...c }) => ({
     ...c, key, series: [{ label: "label" in c ? c.label : c.title, none: asleep ? "Asleep" : undefined, slot: 1, get: (p) => p.gpus[id]?.[key] }] satisfies Series[],
@@ -359,6 +398,7 @@ function GpuDetail({ gpu, points, minutes }: Pick<ViewProps, "points" | "minutes
           {shown.map(({ key, ...c }) => <TimeChart key={key} {...c} points={points} minutes={minutes} unit={key === "vram" ? memBase() : undefined} />)}
         </div>
       )}
+      {gpu.supported && <GpuProcesses gpu={gpu} procs={procs} />}
       {!gpu.supported && <p className="dim">This GPU's driver doesn't provide readings that Vitals can show.</p>}
     </section>
   );
@@ -456,7 +496,7 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
       );
     case "gpu":
       return snap.gpus.length
-        ? snap.gpus.map((g) => <GpuDetail key={g.id} gpu={g} points={points} minutes={v.minutes} />)
+        ? snap.gpus.map((g) => <GpuDetail key={g.id} gpu={g} points={points} minutes={v.minutes} procs={v.procs} />)
         : <p className="empty">Nothing to show. No GPU was found on this machine.</p>;
     default:
       return null;

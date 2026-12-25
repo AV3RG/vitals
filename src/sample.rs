@@ -1,4 +1,5 @@
 //! Reads system state from /proc and /sys. Nothing here writes or signals.
+use crate::gpu_use::{self, GpuUse};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -11,13 +12,13 @@ const SECTOR: u64 = 512;
 /// Addresses, state and link speed change rarely, so they are not read every tick.
 const IFACE_DETAILS: Duration = Duration::from_secs(5);
 
-fn read(p: impl AsRef<Path>) -> Option<String> {
+pub fn read(p: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim_end().to_string())
 }
 fn num<T: std::str::FromStr>(p: impl AsRef<Path>) -> Option<T> {
     read(p)?.trim().parse().ok()
 }
-fn dirs(p: impl AsRef<Path>) -> Vec<PathBuf> {
+pub fn dirs(p: impl AsRef<Path>) -> Vec<PathBuf> {
     let mut v: Vec<_> = fs::read_dir(p)
         .into_iter()
         .flatten()
@@ -27,11 +28,11 @@ fn dirs(p: impl AsRef<Path>) -> Vec<PathBuf> {
     v.sort();
     v
 }
-fn base(p: &Path) -> String {
+pub fn base(p: &Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 /// Reading sensors of a sleeping GPU can wake it, so callers check this first.
-fn asleep(device: &Path) -> bool {
+pub fn asleep(device: &Path) -> bool {
     matches!(
         read(device.join("power/runtime_status")).as_deref(),
         Some("suspended" | "suspending")
@@ -233,6 +234,8 @@ pub struct Proc {
     /// None when the kernel won't let us read another user's I/O counters.
     pub read: Option<f64>,
     pub write: Option<f64>,
+    /// Awake GPUs it uses. None when the kernel won't let us look.
+    pub gpus: Option<Vec<GpuUse>>,
     pub age: f64,
     /// Clock ticks after boot. With the PID this identifies a process, as PIDs are reused.
     pub start: u64,
@@ -436,6 +439,7 @@ pub struct Sampler {
     prev: Option<(Instant, Counters)>,
     prev_blocks: Option<(Instant, HashMap<String, BlockCount>)>,
     prev_procs: Option<(Instant, HashMap<u32, ProcCount>)>,
+    prev_gpu: gpu_use::Before,
     cache: HashMap<u32, Cached>,
     users: HashMap<u32, String>,
     ifaces: HashMap<String, IfaceDetails>,
@@ -472,6 +476,7 @@ impl Sampler {
             prev: None,
             prev_blocks: None,
             prev_procs: None,
+            prev_gpu: Default::default(),
             cache: HashMap::new(),
             users,
             ifaces: HashMap::new(),
@@ -703,6 +708,7 @@ impl Sampler {
         let old = self.prev_procs.take();
         let mut counts = HashMap::new();
         let mut out = Vec::new();
+        let mut gpu = gpu_use::Scan::new(Path::new("/sys/class/drm"));
         for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
             let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
                 continue;
@@ -772,6 +778,7 @@ impl Sampler {
                 })
                 .unwrap_or(0)
                 * 1024;
+            let gpus = gpu.process(&self.prev_gpu, &dir, pid, &st).map(|_| vec![]);
             let c = self.cache.get_mut(&pid).expect("inserted above");
             c.scans += 1;
             out.push(Proc {
@@ -791,10 +798,18 @@ impl Sampler {
                 nice: st.nice,
                 read: rate(|c| c.read),
                 write: rate(|c| c.write),
+                gpus,
                 age: (uptime - st.start as f64 / self.hz).max(0.0),
                 start: st.start,
             });
             counts.insert(pid, count);
+        }
+        // Shared use can only be given to one process once all have been seen.
+        let mut used = gpu.finish(now, &mut self.prev_gpu);
+        for p in &mut out {
+            if let (Some(gpus), Some(found)) = (&mut p.gpus, used.remove(&p.pid)) {
+                *gpus = found;
+            }
         }
         self.cache.retain(|pid, _| counts.contains_key(pid));
         self.prev_procs = Some((now, counts));
