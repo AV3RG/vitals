@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ProcState, StateFilter, ZOMBIE_HELP, isKernel, nothingFound, stateOf } from "./ProcessCounts";
 import type { Proc } from "./data";
 import { COLUMN_NAMES, type Column, type Prefs, type SetPrefs, bytes, duration, procCpu, rate } from "./prefs";
 
@@ -23,7 +24,6 @@ const CELLS: Record<Exclude<Column, "command">, (r: Row) => ReactNode> = {
   user: (r) => r.user ?? none, nice: (r) => r.nice ?? none, age: (r) => (r.age == null ? none : duration(r.age)),
 };
 
-const isKernel = (p: Proc) => p.pid === 2 || p.ppid === 2; // kthreadd and its children
 const command = (p: Proc) => p.cmd || (isKernel(p) ? "[kernel thread]" : p.state === "Z" ? "[ended, waiting for its parent to clear it]" : "[no command]");
 const single = (p: Proc, depth = 0): Row => ({ ...p, key: String(p.pid), cmd: command(p), count: 1, depth });
 
@@ -61,8 +61,11 @@ function tree(procs: Proc[], compare: (a: Row, b: Row) => number): Row[] {
   return out;
 }
 
-export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Proc[] | null; prefs: Prefs; set: SetPrefs; by?: SortKey }) {
+export function Processes({ procs, prefs, set, by: first = "cpu", counts }: {
+  procs: Proc[] | null; prefs: Prefs; set: SetPrefs; by?: SortKey; counts?: boolean;
+}) {
   const [query, setQuery] = useState("");
+  const [state, setState] = useState<ProcState | null>(null);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: first, desc: true });
   const [extra, setExtra] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
@@ -90,6 +93,7 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
     const q = query.trim().toLowerCase();
     const match = (procs ?? []).filter((p) =>
       (prefs.procKernel || !isKernel(p))
+      && (!state || stateOf(p) === state)
       && (!q || `${p.pid} ${p.name} ${p.cmd} ${p.cwd ?? ""} ${p.user}`.toLowerCase().includes(q)));
     const dir = sort.desc ? -1 : 1;
     const compare = (a: Row, b: Row) => {
@@ -101,15 +105,16 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
       : (group === "app" ? grouped(match, (p) => p.name)
         : group === "folder" ? grouped(match, (p) => (p.cwd ? home(p.cwd) : "Not readable (other users)"))
         : match.map((p) => single(p))).sort(compare);
-    const view = JSON.stringify([q, group, sort, prefs.procKernel]);
+    const view = JSON.stringify([q, state, group, sort, prefs.procKernel]);
     const { order } = held.current;
     if (hovering.current && held.current.view === view)
       return sorted.sort((a, b) => (order.get(a.key) ?? Infinity) - (order.get(b.key) ?? Infinity) || 0);
     held.current = { view, order: new Map(sorted.map((r, i) => [r.key, i])) };
     return sorted;
-  }, [procs, query, group, sort, prefs.procKernel]);
+  }, [procs, query, state, group, sort, prefs.procKernel]);
 
   const detail = selected == null ? null : procs?.find((p) => p.pid === selected);
+  const parent = detail && procs?.find((p) => p.pid === detail.ppid);
   const by = (key: SortKey) => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key !== "name" && key !== "user" }));
   const columns = prefs.procColumns.filter((c) => c !== "command");
   const showCommand = !summed && prefs.procColumns.includes("command");
@@ -121,6 +126,7 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
 
   return (
     <>
+      {counts && <StateFilter procs={procs} kernel={prefs.procKernel} state={state} onChange={(s) => { setState(s); setExtra(0); }} />}
       <div className="toolbar">
         <label className="search">
           <input ref={search} value={query} onChange={(e) => setQuery(e.target.value)}
@@ -172,7 +178,7 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
           </table>
         </div>
         {!procs && <p className="empty">Scanning processes…</p>}
-        {procs && !rows.length && <p className="empty">Nothing matches “{query}”.</p>}
+        {procs && !rows.length && <p className="empty">{nothingFound(query, state)}</p>}
         <footer>
           <span>
             Showing {Math.min(limit, rows.length)} of {rows.length}. 100% CPU is {prefs.cpuScale === "machine" ? "the whole CPU" : "one full thread"}.
@@ -191,12 +197,13 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
             <>
               <dl>
                 {([
-                  ["PID", detail.pid], ["Parent", detail.ppid], ["User", detail.user],
+                  ["PID", detail.pid], ["Parent", parent ? <button className="link" onClick={() => setSelected(parent.pid)}>{parent.name} <span className="pid">{parent.pid}</span></button> : detail.ppid || "None"], ["User", detail.user],
                   ["State", STATES[detail.state] ?? detail.state], ["CPU", procCpu(detail.cpu)],
                   ["Memory", bytes(detail.rss)], ["Swap", bytes(detail.swap)], ["Threads", detail.threads],
                   ["Niceness", detail.nice], ["Running for", duration(detail.age)],
                 ] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
               </dl>
+              {detail.state === "Z" && <p className="dim note">{ZOMBIE_HELP}</p>}
               <h3>Folder</h3><code>{detail.cwd ?? "Not readable"}</code>
               <h3>Command</h3><code>{command(detail)}</code>
             </>

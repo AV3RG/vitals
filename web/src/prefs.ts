@@ -82,6 +82,7 @@ export function configure(prefs: Prefs, cpuThreads: number) {
   threads = cpuThreads || 1;
 }
 export const fillMode = () => active.fill;
+export const showKernel = () => active.procKernel;
 export const memBase = () => (active.memUnit === "decimal" ? 1000 : 1024);
 
 const scaled = (v: number, step: number, units: string[]) => {
