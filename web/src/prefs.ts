@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { DEFAULT_LAYOUT, type Item } from "./layout";
 
 export const COLUMN_NAMES = {
-  cpu: "CPU", rss: "Memory", swap: "Swap", read: "Disk read", write: "Disk write",
+  cpu: "CPU", history: "History", rss: "Memory", swap: "Swap", read: "Disk read", write: "Disk write",
   threads: "Threads", user: "User", nice: "Niceness", age: "Running for", command: "Command",
 } as const;
 export type Column = keyof typeof COLUMN_NAMES;
@@ -21,7 +21,7 @@ export const DEFAULTS: Prefs = {
   range: 5, refresh: 1,
   lines: "normal", fill: "auto", gridlines: true, chartHeight: "medium",
   tempUnit: "c", memUnit: "binary", netUnit: "bytes", clock: "auto", cpuScale: "thread",
-  procGroup: "none", procRows: 100, procKernel: true, procColumns: ["cpu", "rss", "swap", "read", "write", "command"],
+  procGroup: "none", procRows: 100, procKernel: true, procColumns: ["cpu", "history", "rss", "swap", "read", "write", "command"],
   alerts: true, alertTemp: 80, alertDisk: 25, alertMemory: 10, alertStorage: 90,
   layout: DEFAULT_LAYOUT,
 };
@@ -96,7 +96,8 @@ export const rate = (v: number) => scaled(v, 1000, ["B/s", "kB/s", "MB/s", "GB/s
 export const netRate = (v: number) => (active.netUnit === "bits" ? scaled(v * 8, 1000, ["b/s", "kb/s", "Mb/s", "Gb/s"]) : rate(v));
 export const pct = (v: number) => `${v > 0 && v < 9.95 ? v.toFixed(1) : Math.round(v)}%`;
 /** A process's CPU, given as a percentage of one thread. */
-export const procCpu = (v: number) => pct(active.cpuScale === "machine" ? v / threads : v);
+export const cpuShare = (v: number) => (active.cpuScale === "machine" ? v / threads : v);
+export const procCpu = (v: number) => pct(cpuShare(v));
 export const temp = (v: number) => (active.tempUnit === "f" ? `${Math.round(v * 1.8 + 32)}°F` : `${Math.round(v)}°C`);
 export const rpm = (v: number) => `${Math.round(v).toLocaleString()} RPM`;
 export const watts = (v: number) => `${v > 0 && v < 9.95 ? v.toFixed(1) : Math.round(v)} W`;

@@ -1,0 +1,114 @@
+import type { Proc } from "./data";
+
+export const KEEP_MS = 15 * 60_000;
+/** A process sample arrives about every 2 s, so this is a little over 15 minutes. */
+const SLOTS = 480;
+
+export interface ProcPoint { t: number; cpu: number | null; rss: number | null; read: number | null; write: number | null }
+export interface CpuPoint { t: number; cpu: number | null }
+
+const known = (v: number) => (Number.isNaN(v) ? null : v);
+const empty = () => new Float32Array(SLOTS).fill(NaN);
+const home = (p: string) => p.replace(/^\/home\/[^/]+/, "~");
+/** PIDs are reused; the start time tells two processes with the same one apart. */
+export const procId = (p: Proc) => `${p.pid}:${p.start}`;
+export const GROUPS = {
+  app: (p: Proc) => p.name,
+  folder: (p: Proc) => (p.cwd ? home(p.cwd) : "Not readable (other users)"),
+};
+export type Grouping = keyof typeof GROUPS;
+const GROUPINGS = Object.keys(GROUPS) as Grouping[];
+interface Track { cpu: Float32Array; rss: Float32Array; read: Float32Array; write: Float32Array }
+interface Total { cpu: Float32Array; count: number; seen: number }
+
+/**
+ * The last 15 minutes of every running process, collected in the browser.
+ * All series share one ring of sample times and each writes every slot, so nothing stale is left behind.
+ */
+export class ProcHistory {
+  private times = new Float64Array(SLOTS);
+  private taken = 0;
+  private procs = new Map<string, Track>();
+  /** Groups keep their own totals, or their past would shrink whenever a member exits. */
+  private totals: Record<Grouping, Map<string, Total>> = { app: new Map(), folder: new Map() };
+
+  record(procs: Proc[], now: number) {
+    if (now < this.end()) { // the clock was set back
+      this.taken = 0;
+      this.procs.clear();
+      for (const g of GROUPINGS) this.totals[g].clear();
+    }
+    const slot = this.taken++ % SLOTS;
+    this.times[slot] = now;
+
+    const running = new Map<string, Track>();
+    for (const p of procs) {
+      const id = procId(p);
+      const track = this.procs.get(id) ?? { cpu: empty(), rss: empty(), read: empty(), write: empty() };
+      track.cpu[slot] = p.cpu;
+      track.rss[slot] = p.rss;
+      track.read[slot] = p.read ?? NaN;
+      track.write[slot] = p.write ?? NaN;
+      running.set(id, track);
+    }
+    this.procs = running;
+
+    for (const g of GROUPINGS) {
+      const totals = this.totals[g];
+      for (const [key, total] of totals) {
+        if (now - total.seen > KEEP_MS) totals.delete(key);
+        total.count = 0;
+        total.cpu[slot] = 0;
+      }
+      for (const p of procs) {
+        const key = GROUPS[g](p);
+        let total = totals.get(key);
+        if (!total) totals.set(key, total = { cpu: empty(), count: 0, seen: now });
+        total.cpu[slot] = (total.count++ ? total.cpu[slot] : 0) + p.cpu;
+        total.seen = now;
+      }
+    }
+  }
+
+  private end() { return this.taken ? this.times[(this.taken - 1) % SLOTS] : 0; }
+
+  private collect<T>(minutes: number, make: (t: number, slot: number) => T): T[] {
+    const from = this.end() - Math.min(KEEP_MS, minutes * 60_000);
+    const out: T[] = [];
+    for (let i = Math.max(0, this.taken - SLOTS); i < this.taken; i++) {
+      const slot = i % SLOTS;
+      if (this.times[slot] >= from) out.push(make(this.times[slot], slot));
+    }
+    return out;
+  }
+
+  /** The chosen range, or less while there isn't that much yet, so new graphs aren't mostly blank. */
+  span(range: number) {
+    const minutes = (this.end() - this.times[Math.max(0, this.taken - SLOTS) % SLOTS]) / 60_000;
+    return { minutes: Math.min(range, Math.max(1, Math.ceil(minutes))), full: minutes >= range };
+  }
+
+  /** Samples of one process, from when it was first seen. */
+  of(id: string, minutes: number): ProcPoint[] {
+    const track = this.procs.get(id);
+    return track ? this.collect(minutes, (t, i) => ({
+      t, cpu: known(track.cpu[i]), rss: known(track.rss[i]), read: known(track.read[i]), write: known(track.write[i]),
+    })).filter((p) => p.cpu != null) : [];
+  }
+
+  /** CPU of one process, or summed over several. */
+  cpu(ids: string[], minutes: number): CpuPoint[] {
+    const tracks = ids.flatMap((id) => this.procs.get(id) ?? []);
+    return this.collect(minutes, (t, i) => {
+      let sum: number | null = null;
+      for (const { cpu } of tracks) if (!Number.isNaN(cpu[i])) sum = (sum ?? 0) + cpu[i];
+      return { t, cpu: sum };
+    });
+  }
+
+  /** CPU of a whole group, or of just the listed members when a filter hides some. */
+  groupCpu(by: Grouping, key: string, members: string[], minutes: number): CpuPoint[] {
+    const total = this.totals[by].get(key);
+    return total?.count === members.length ? this.collect(minutes, (t, i) => ({ t, cpu: known(total.cpu[i]) })) : this.cpu(members, minutes);
+  }
+}
