@@ -7,6 +7,8 @@ export interface Series { label: string; slot: 1 | 2 | 3; get: (p: Point) => num
 interface ChartProps {
   title: string;
   hint?: string;
+  /** Always shown under the chart, unlike `hint`. */
+  note?: string;
   /** Page the title opens. */
   to?: Page;
   points: Point[];
@@ -60,7 +62,7 @@ function linePath(points: Point[], get: Series["get"], x: (t: number) => number,
 }
 
 export const TimeChart = memo(function TimeChart(props: ChartProps) {
-  const { title, hint, to, points, minutes, series, format, floor = 1, unit = 1000 } = props;
+  const { title, hint, note, to, points, minutes, series, format, floor = 1, unit = 1000 } = props;
   const [ref, { width, H }] = useSize();
   const [hoverT, setHoverT] = useState<number | null>(null);
   const [table, setTable] = useState(false);
@@ -170,6 +172,7 @@ export const TimeChart = memo(function TimeChart(props: ChartProps) {
           </li>
         ))}
       </ul>
+      {note && <p className="dim note">{note}</p>}
     </section>
   );
 });

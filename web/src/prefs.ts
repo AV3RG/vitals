@@ -12,6 +12,7 @@ export interface Prefs {
   range: number; refresh: number;
   lines: string; fill: string; gridlines: boolean; chartHeight: string;
   tempUnit: string; memUnit: string; netUnit: string; clock: string; cpuScale: string;
+  netVirtual: boolean;
   procGroup: string; procRows: number; procKernel: boolean; procColumns: Column[];
   alerts: boolean; alertTemp: number; alertDisk: number; alertMemory: number; alertStorage: number;
   layout: Item[];
@@ -21,6 +22,7 @@ export const DEFAULTS: Prefs = {
   range: 5, refresh: 1,
   lines: "normal", fill: "auto", gridlines: true, chartHeight: "medium",
   tempUnit: "c", memUnit: "binary", netUnit: "bytes", clock: "auto", cpuScale: "thread",
+  netVirtual: false,
   procGroup: "none", procRows: 100, procKernel: true, procColumns: ["cpu", "rss", "swap", "read", "write", "command"],
   alerts: true, alertTemp: 80, alertDisk: 25, alertMemory: 10, alertStorage: 90,
   layout: DEFAULT_LAYOUT,

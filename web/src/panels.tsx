@@ -1,8 +1,8 @@
 import { CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
 import { Meter, type Series, SmallCharts, TimeChart } from "./charts";
-import { type Point, type Proc, type Snapshot, diagnose, nameSensors } from "./data";
-import { type Prefs, bytes, duration, memBase, ms, netRate, pct, procCpu, rate, rpm, temp } from "./prefs";
+import { type Iface, type Point, type Proc, type Snapshot, diagnose, ifaceRate, nameSensors } from "./data";
+import { type Prefs, type SetPrefs, bytes, duration, memBase, ms, netRate, pct, procCpu, rate, rpm, temp } from "./prefs";
 import { Link, type Page } from "./router";
 
 export interface ViewProps { snap: Snapshot; points: Point[]; procs: Proc[] | null; minutes: number }
@@ -173,9 +173,75 @@ function Interfaces({ snap }: { snap: Snapshot }) {
       <header><h2><Link to="network">Network interfaces</Link></h2></header>
       <table>
         <thead><tr><th>Name</th><th className="n">Down</th><th className="n">Up</th></tr></thead>
-        <tbody>{snap.ifaces.map((i) => <tr key={i.name}><td>{i.name}</td><td className="n">{netRate(i.rx)}</td><td className="n">{netRate(i.tx)}</td></tr>)}</tbody>
+        <tbody>{snap.ifaces.filter((i) => i.physical).map((i) => <tr key={i.name}><td>{i.name} <span className="dim">{i.kind}</span></td><td className="n">{netRate(i.rx)}</td><td className="n">{netRate(i.tx)}</td></tr>)}</tbody>
       </table>
     </section>
+  );
+}
+
+const STATES: Record<string, string> = { up: "Up", down: "Down", unknown: "Not reported", dormant: "Waiting", lowerlayerdown: "Link down", notpresent: "Missing", testing: "Testing" };
+const NET_NOTE = "Physical interfaces only. Docker and VPN traffic to other machines also crosses one of these, so adding it would count it twice.";
+const inOut = (rx: number, tx: number) => (rx || tx ? `${rx.toLocaleString()} in, ${tx.toLocaleString()} out` : "0");
+
+function IfaceChart({ name, kind, since, points, minutes }: Pick<Iface, "name" | "kind" | "since"> & Pick<ViewProps, "points" | "minutes">) {
+  const series = useMemo<Series[]>(() => [
+    { label: "Down", slot: 1, get: (p) => ifaceRate({ name, since }, p, 0) },
+    { label: "Up", slot: 2, get: (p) => ifaceRate({ name, since }, p, 1) },
+  ], [name, since]);
+  return <TimeChart points={points} minutes={minutes} title={kind ? `${name} (${kind})` : name} series={series} format={netRate} floor={1e4} />;
+}
+
+function Network({ snap, points, minutes, prefs, set }: ViewProps & { prefs: Prefs; set: SetPrefs }) {
+  const start = points[points.length - 1].t - minutes * 60_000;
+  const visible = points.filter((p) => p.t >= start);
+  const peak = (i: Iface, dir: 0 | 1) => visible.reduce((m, p) => Math.max(m, ifaceRate(i, p, dir) ?? 0), 0);
+  const virtual = snap.ifaces.filter((i) => !i.physical).length;
+  const rows = snap.ifaces.filter((i) => i.physical || prefs.netVirtual).map((i) => ({ ...i, peakDown: peak(i, 0), peakUp: peak(i, 1) }));
+  return (
+    <>
+      <section className="panel table-panel">
+        <header>
+          <h2>Interfaces</h2>
+          {virtual > 0 && (
+            <label className="check">
+              <input type="checkbox" role="switch" checked={prefs.netVirtual} onChange={(e) => set({ netVirtual: e.target.checked })} />
+              Show virtual interfaces ({virtual})
+            </label>
+          )}
+        </header>
+        <div className="table-wrap">
+          <table className="ifaces">
+            <thead>
+              <tr>
+                <th>Name</th><th>State</th><th>Addresses</th>
+                <th className="n">Down</th><th className="n">Up</th><th className="n">Peak down</th><th className="n">Peak up</th>
+                <th className="n">Received</th><th className="n">Sent</th><th className="n">Errors</th><th className="n">Drops</th><th className="n">Link speed</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((i) => (
+                <tr key={i.name}>
+                  <td>{i.name} <span className="dim">{i.kind}</span></td>
+                  <td>{STATES[i.state] ?? i.state}</td>
+                  <td>{[...i.ipv4, ...i.ipv6].map((a) => <div key={a}>{a}</div>)}{!i.ipv4.length && !i.ipv6.length && <span className="dim">–</span>}</td>
+                  <td className="n">{netRate(i.rx)}</td><td className="n">{netRate(i.tx)}</td>
+                  <td className="n">{netRate(i.peakDown)}</td><td className="n">{netRate(i.peakUp)}</td>
+                  <td className="n">{bytes(i.rx_bytes)}</td><td className="n">{bytes(i.tx_bytes)}</td>
+                  <td className="n">{inOut(i.rx_errors, i.tx_errors)}</td><td className="n">{inOut(i.rx_drops, i.tx_drops)}</td>
+                  {/* Bridges and veths report a made-up speed, so only hardware shows one. */}
+                  <td className="n">{i.physical && i.speed ? netRate(i.speed * 1.25e5) : <span className="dim">–</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <footer>Peaks are from the last {minutes} min. Received, sent, errors and drops count since boot, or since the interface was created.</footer>
+      </section>
+      <div className="panels two">
+        {rows.filter((i) => i.physical || i.peakDown || i.peakUp).map((i) =>
+          <IfaceChart key={i.name} name={i.name} kind={i.kind} since={i.since} points={points} minutes={minutes} />)}
+      </div>
+    </>
   );
 }
 
@@ -241,7 +307,7 @@ export const PANELS: Record<string, Panel> = {
   },
 };
 
-export function Detail({ page, ...v }: ViewProps & { page: Page }) {
+export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; prefs: Prefs; set: SetPrefs }) {
   const { snap, points } = v;
   const now = points[points.length - 1];
   const chart = chartOf(v);
@@ -282,8 +348,8 @@ export function Detail({ page, ...v }: ViewProps & { page: Page }) {
     case "network":
       return (
         <>
-          <TimeChart {...chart} title="Throughput" series={NET} format={netRate} floor={1.25e5} hint="Physical interfaces only" />
-          <Interfaces snap={snap} />
+          <TimeChart {...chart} title="Throughput" series={NET} format={netRate} floor={1.25e5} note={NET_NOTE} />
+          <Network {...v} prefs={prefs} set={set} />
         </>
       );
     case "temperature":

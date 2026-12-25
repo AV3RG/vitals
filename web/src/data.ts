@@ -8,6 +8,8 @@ export interface Point {
   mem_used: number; swap_used: number; swap_in: number; swap_out: number;
   disk_read: number; disk_write: number; disk_wait_ms: number; disk_util: number;
   net_rx: number; net_tx: number;
+  /** [down, up] by interface; idle ones are left out, so read it with ifaceRate. */
+  net: Record<string, [number, number]>;
   cpu_temp: number | null;
   temps: Record<string, number>;
   fans: number[];
@@ -15,6 +17,12 @@ export interface Point {
 }
 interface Psi { some10: number; some60: number; full60: number }
 export interface Sensor { id: string; chip: string; label: string; value: number }
+export interface Iface {
+  name: string; rx: number; tx: number;
+  rx_bytes: number; tx_bytes: number; rx_errors: number; tx_errors: number; rx_drops: number; tx_drops: number;
+  physical: boolean; kind: string | null; state: string; speed: number | null;
+  ipv4: string[]; ipv6: string[]; since: number;
+}
 export interface Snapshot {
   host: string; kernel: string; cpu_model: string; uptime: number;
   load: number[]; cores: number[]; core_mhz: number[]; max_mhz: number;
@@ -24,7 +32,7 @@ export interface Snapshot {
   mounts: { path: string; device: string; total: number; used: number }[];
   gpus: { name: string; asleep: boolean; busy: number | null; vram_used: number | null; vram_total: number | null }[];
   battery: { percent: number; status: string; watts: number | null; health: number | null } | null;
-  ifaces: { name: string; rx: number; tx: number }[];
+  ifaces: Iface[];
   power_profile: string | null; governor: string | null;
 }
 export interface Proc {
@@ -117,6 +125,10 @@ export function useLive(paused: boolean, every: number) {
 
   return { points, snap, procs, status };
 }
+
+/** Bytes per second at a moment: 0 while idle, null before the interface existed. */
+export const ifaceRate = (i: Pick<Iface, "name" | "since">, p: Point, dir: 0 | 1) =>
+  p.net[i.name]?.[dir] ?? (p.t >= i.since ? 0 : null);
 
 const CHIPS: [RegExp, string][] = [
   [/^(k10temp|zenpower|coretemp)/, "CPU"], [/^(amdgpu|radeon|nouveau|xe|i915)/, "Graphics"], [/^(nvme|drivetemp)/, "SSD"],

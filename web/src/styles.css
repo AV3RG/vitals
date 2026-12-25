@@ -165,6 +165,12 @@ tbody tr:last-child td { border-bottom: 0; }
 .table-panel :is(td, th):last-child { padding-right: var(--pad); }
 .table-panel tbody tr:hover, tr[aria-selected="true"] { background: var(--hover); }
 table.procs { table-layout: fixed; }
+table.ifaces { white-space: nowrap; }
+.ifaces td { vertical-align: top; font-variant-numeric: tabular-nums; }
+.table-panel > header:has(.check) { flex-wrap: wrap; }
+.check { display: flex; align-items: center; gap: 8px; }
+.note { margin-top: 6px; }
+.panels.two > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 .procs th.n { width: 96px; }
 .procs.with-command th.name { width: 230px; }
 .with-command td.name, td.cmd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

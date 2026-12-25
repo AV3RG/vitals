@@ -2,11 +2,14 @@
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SECTOR: u64 = 512;
+/// Addresses, state and link speed change rarely, so they are not read every tick.
+const IFACE_DETAILS: Duration = Duration::from_secs(5);
 
 fn read(p: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim_end().to_string())
@@ -56,6 +59,9 @@ pub struct Point {
     pub disk_util: f64,
     pub net_rx: f64,
     pub net_tx: f64,
+    /// Bytes per second [received, sent] by interface name. Idle ones are left
+    /// out to keep history small; `Iface::since` tells idle from not there yet.
+    pub net: BTreeMap<String, [u64; 2]>,
     pub cpu_temp: Option<f64>,
     /// Keyed by sensor id, since sensors come and go as a GPU sleeps and wakes.
     pub temps: BTreeMap<String, f64>,
@@ -101,11 +107,40 @@ pub struct Battery {
     pub watts: Option<f64>,
     pub health: Option<f64>,
 }
+/// Everything about an interface that changes rarely.
+#[derive(Clone, Serialize, Default)]
+pub struct IfaceDetails {
+    /// Real hardware, as opposed to a bridge, veth or VPN tunnel.
+    pub physical: bool,
+    /// Plain name such as Wi-Fi, when it can be told reliably.
+    pub kind: Option<&'static str>,
+    pub state: String,
+    /// Megabits per second, as the kernel reports it.
+    pub speed: Option<u32>,
+    pub ipv4: Vec<Ipv4Addr>,
+    pub ipv6: Vec<Ipv6Addr>,
+    /// When it was first seen, in the same clock as `Point::t`.
+    pub since: u64,
+}
+/// Totals since the interface was created, which is boot for most hardware.
+#[derive(Clone, Copy, Serialize, Default, Debug, PartialEq)]
+pub struct NetCount {
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_errors: u64,
+    pub tx_errors: u64,
+    pub rx_drops: u64,
+    pub tx_drops: u64,
+}
 #[derive(Clone, Serialize)]
 pub struct Iface {
     pub name: String,
     pub rx: f64,
     pub tx: f64,
+    #[serde(flatten)]
+    pub count: NetCount,
+    #[serde(flatten)]
+    pub details: IfaceDetails,
 }
 #[derive(Clone, Serialize, Default)]
 pub struct Snapshot {
@@ -224,6 +259,73 @@ pub fn cpu_pct(a: &[u64; 8], b: &[u64; 8]) -> (f64, f64, f64, f64) {
     )
 }
 
+/// One read of /proc/net/dev covers every interface. Loopback is left out.
+fn parse_net_dev(s: &str) -> HashMap<String, NetCount> {
+    s.lines()
+        .filter_map(|l| {
+            let (name, rest) = l.split_once(':')?;
+            let f: Vec<u64> = rest.split_whitespace().map(|v| v.parse().unwrap_or(0)).collect();
+            let name = name.trim();
+            if name == "lo" || f.len() < 12 {
+                return None;
+            }
+            let count = NetCount {
+                rx_bytes: f[0],
+                rx_errors: f[2],
+                rx_drops: f[3],
+                tx_bytes: f[8],
+                tx_errors: f[10],
+                tx_drops: f[11],
+            };
+            Some((name.to_string(), count))
+        })
+        .collect()
+}
+/// `devtype` is DEVTYPE from the interface's uevent file, empty when it has none.
+fn iface_kind(name: &str, devtype: &str, physical: bool, ethernet: bool) -> Option<&'static str> {
+    let docker_id = |id: &str| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    match devtype {
+        "wlan" => Some("Wi-Fi"),
+        "wireguard" => Some("WireGuard"),
+        "bridge" if name == "docker0" || name.strip_prefix("br-").is_some_and(docker_id) => {
+            Some("Docker")
+        }
+        "" if physical && ethernet => Some("Ethernet"),
+        "" if !physical && !ethernet && name.starts_with("tailscale") => Some("Tailscale"),
+        _ => None,
+    }
+}
+/// Bridge, veth and tunnel traffic also crosses the hardware, so adding it
+/// would count it twice.
+fn physical_total(ifaces: &[Iface]) -> (f64, f64) {
+    ifaces
+        .iter()
+        .filter(|i| i.details.physical)
+        .fold((0.0, 0.0), |(rx, tx), i| (rx + i.rx, tx + i.tx))
+}
+fn active_rates(ifaces: &[Iface]) -> BTreeMap<String, [u64; 2]> {
+    ifaces
+        .iter()
+        .map(|i| (i.name.clone(), [i.rx.round() as u64, i.tx.round() as u64]))
+        .filter(|(_, r)| *r != [0, 0])
+        .collect()
+}
+fn iface_details(name: &str, since: u64) -> IfaceDetails {
+    let d = Path::new("/sys/class/net").join(name);
+    let physical = d.join("device").exists();
+    let uevent = read(d.join("uevent")).unwrap_or_default();
+    let devtype = uevent.lines().find_map(|l| l.strip_prefix("DEVTYPE=")).unwrap_or("");
+    IfaceDetails {
+        physical,
+        kind: iface_kind(name, devtype, physical, num(d.join("type")) == Some(1)),
+        state: read(d.join("operstate")).unwrap_or_else(|| "unknown".into()),
+        // Unknown reads as -1, as an error, or as -1 squeezed into 32 bits.
+        speed: num(d.join("speed")).filter(|v| (1..u32::MAX).contains(v)),
+        since,
+        ..Default::default()
+    }
+}
+
 #[derive(Default, Clone)]
 struct Counters {
     cpu: Vec<[u64; 8]>,
@@ -231,7 +333,7 @@ struct Counters {
     swap_out: u64,
     /// read bytes, write bytes, operations, time in ops (ms), busy time (ms)
     disk: [u64; 5],
-    net: HashMap<String, (u64, u64)>,
+    net: HashMap<String, NetCount>,
 }
 struct Cached {
     start: u64,
@@ -253,6 +355,8 @@ pub struct Sampler {
     prev_procs: Option<(Instant, HashMap<u32, ProcCount>)>,
     cache: HashMap<u32, Cached>,
     users: HashMap<u32, String>,
+    ifaces: HashMap<String, IfaceDetails>,
+    ifaces_read: Option<Instant>,
     page: u64,
     hz: f64,
     host: String,
@@ -285,6 +389,8 @@ impl Sampler {
             prev_procs: None,
             cache: HashMap::new(),
             users,
+            ifaces: HashMap::new(),
+            ifaces_read: None,
             page: conf(SysconfVar::PAGE_SIZE, 4096),
             hz: conf(SysconfVar::CLK_TCK, 100) as f64,
             host: read("/proc/sys/kernel/hostname").unwrap_or_default(),
@@ -309,7 +415,7 @@ impl Sampler {
             }
         }
         // Entries with a `device` link are real hardware; this skips loop, dm and
-        // zram disks, plus bridges and veths, which would count traffic twice.
+        // zram disks, which would count traffic twice.
         for d in dirs("/sys/block").iter().filter(|d| d.join("device").exists()) {
             let s = read(d.join("stat")).unwrap_or_default();
             let f: Vec<u64> = s.split_whitespace().map(|v| v.parse().unwrap_or(0)).collect();
@@ -318,22 +424,37 @@ impl Sampler {
                 c.disk.iter_mut().zip(add).for_each(|(a, b)| *a += b);
             }
         }
-        for d in dirs("/sys/class/net").iter().filter(|d| d.join("device").exists()) {
-            let s = d.join("statistics");
-            c.net.insert(
-                base(d),
-                (
-                    num(s.join("rx_bytes")).unwrap_or(0),
-                    num(s.join("tx_bytes")).unwrap_or(0),
-                ),
-            );
-        }
+        c.net = parse_net_dev(&read("/proc/net/dev").unwrap_or_default());
         c
+    }
+
+    fn refresh_ifaces(&mut self, net: &HashMap<String, NetCount>, t: u64) {
+        let same = net.len() == self.ifaces.len() && net.keys().all(|n| self.ifaces.contains_key(n));
+        if same && self.ifaces_read.is_some_and(|r| r.elapsed() < IFACE_DETAILS) {
+            return;
+        }
+        self.ifaces_read = Some(Instant::now());
+        self.ifaces = net
+            .keys()
+            .map(|n| (n.clone(), iface_details(n, self.ifaces.get(n).map_or(t, |i| i.since))))
+            .collect();
+        for a in nix::ifaddrs::getifaddrs().into_iter().flatten() {
+            // Extra IPv4 addresses can carry a label such as eth0:1.
+            let name = a.interface_name.split(':').next().unwrap_or_default();
+            let (Some(i), Some(addr)) = (self.ifaces.get_mut(name), a.address) else { continue };
+            if let Some(v4) = addr.as_sockaddr_in() {
+                i.ipv4.push(v4.ip());
+            } else if let Some(v6) = addr.as_sockaddr_in6() {
+                i.ipv6.push(v6.ip());
+            }
+        }
     }
 
     pub fn system(&mut self) -> (Point, Snapshot) {
         let now = Instant::now();
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let cur = self.counters();
+        self.refresh_ifaces(&cur.net, t);
         let (secs, old) = match self.prev.take() {
             Some((t, c)) => (now.duration_since(t).as_secs_f64().max(0.001), c),
             None => (1.0, cur.clone()),
@@ -346,12 +467,23 @@ impl Sampler {
         let mut ifaces: Vec<Iface> = cur
             .net
             .iter()
-            .map(|(name, &(rx, tx))| {
-                let &(orx, otx) = old.net.get(name).unwrap_or(&(rx, tx));
-                Iface { name: name.clone(), rx: rate(orx, rx), tx: rate(otx, tx) }
+            .map(|(name, count)| {
+                let was = old.net.get(name).unwrap_or(count);
+                Iface {
+                    name: name.clone(),
+                    rx: rate(was.rx_bytes, count.rx_bytes),
+                    tx: rate(was.tx_bytes, count.tx_bytes),
+                    count: *count,
+                    details: self.ifaces.get(name).cloned().unwrap_or_default(),
+                }
             })
             .collect();
-        ifaces.sort_by(|a, b| a.name.cmp(&b.name));
+        // Hardware first, then the virtual ones we can name, then the rest.
+        ifaces.sort_by(|a, b| {
+            let key = |i: &Iface| (!i.details.physical, i.details.kind.is_none());
+            key(a).cmp(&key(b)).then_with(|| a.name.cmp(&b.name))
+        });
+        let (net_rx, net_tx) = physical_total(&ifaces);
 
         let mem: HashMap<String, u64> = read("/proc/meminfo")
             .unwrap_or_default()
@@ -381,10 +513,7 @@ impl Sampler {
         let ncpu = cur.cpu.len().saturating_sub(1);
 
         let point = Point {
-            t: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
+            t,
             cpu,
             user,
             system,
@@ -403,8 +532,9 @@ impl Sampler {
                 cur.disk[3].saturating_sub(old.disk[3]) as f64 / ops as f64
             },
             disk_util: (rate(old.disk[4], cur.disk[4]) / 10.0).min(100.0),
-            net_rx: ifaces.iter().map(|i| i.rx).sum(),
-            net_tx: ifaces.iter().map(|i| i.tx).sum(),
+            net_rx,
+            net_tx,
+            net: active_rates(&ifaces),
             cpu_temp,
             temps: temps.iter().map(|s| (s.id.clone(), s.value)).collect(),
             fans: fans.iter().map(|f| f.value as u32).collect(),
@@ -695,5 +825,52 @@ mod tests {
             "some avg10=1.50 avg60=2.00 avg300=0 total=1\nfull avg10=0.1 avg60=0.25 avg300=0 total=1",
         );
         assert_eq!((p.some10, p.some60, p.full60), (1.5, 2.0, 0.25));
+    }
+    #[test]
+    fn net_dev_fields() {
+        let n = parse_net_dev(
+            "Inter-|   Receive                    |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 9 9 9 9 0 0 0 0 9 9 9 9 0 0 0 0
+  eth0: 1000 10 1 2 0 0 0 0 2000 20 3 4 0 0 0 0
+veth0:50 1 0 0 0 0 0 0 60 1 0 0 0 0 0 0
+bad: 1 2",
+        );
+        assert_eq!(n.len(), 2);
+        assert_eq!((n["veth0"].rx_bytes, n["veth0"].tx_bytes), (50, 60));
+        let e = n["eth0"];
+        assert_eq!((e.rx_bytes, e.rx_errors, e.rx_drops), (1000, 1, 2));
+        assert_eq!((e.tx_bytes, e.tx_errors, e.tx_drops), (2000, 3, 4));
+    }
+    #[test]
+    fn only_reliable_kinds_are_named() {
+        assert_eq!(iface_kind("wlan0", "wlan", true, true), Some("Wi-Fi"));
+        assert_eq!(iface_kind("eth0", "", true, true), Some("Ethernet"));
+        assert_eq!(iface_kind("wwan0", "wwan", true, true), None);
+        assert_eq!(iface_kind("docker0", "bridge", false, true), Some("Docker"));
+        assert_eq!(iface_kind("br-0123456789ab", "bridge", false, true), Some("Docker"));
+        assert_eq!(iface_kind("br-lan", "bridge", false, true), None);
+        assert_eq!(iface_kind("tailscale0", "", false, false), Some("Tailscale"));
+        assert_eq!(iface_kind("veth0", "", false, true), None);
+    }
+    #[test]
+    fn virtual_traffic_is_kept_apart() {
+        let iface = |name: &str, physical, rx, tx| Iface {
+            name: name.into(),
+            rx,
+            tx,
+            count: NetCount::default(),
+            details: IfaceDetails { physical, ..Default::default() },
+        };
+        let all = [
+            iface("eth0", true, 100.0, 10.0),
+            iface("wlan0", true, 5.0, 0.0),
+            iface("docker0", false, 40.4, 0.0),
+            iface("veth0", false, 0.2, 0.0),
+        ];
+        assert_eq!(physical_total(&all), (105.0, 10.0));
+        let active = active_rates(&all);
+        assert_eq!(active.keys().collect::<Vec<_>>(), ["docker0", "eth0", "wlan0"]);
+        assert_eq!(active["docker0"], [40, 0]);
     }
 }
