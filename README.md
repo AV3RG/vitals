@@ -14,6 +14,9 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
 - `src/sample.rs` reads the system; `src/main.rs` serves it.
 - `GET /api/history` returns the last 15 minutes; `GET /api/stream` is live
   server-sent events (`tick` every second, `procs` about every two).
+- `GET /healthz` is for uptime monitors: 200 `ok`, or 503 with a reason when
+  there is no sample yet or the last is over 10 seconds old. A monitor that uses
+  another hostname needs `--allow-host NAME`.
 - `GET /api/now` returns the newest reading once, in the same shape as a `tick`,
   for scripts and status bars. It answers 503 until the first sample. Processes
   are left out: listing them needs a costly scan that only runs for viewers, and

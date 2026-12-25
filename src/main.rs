@@ -21,6 +21,8 @@ use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
 const HISTORY: usize = 15 * 60;
 const TICK: Duration = Duration::from_secs(1);
+// Ten missed ticks: room for a slow read or a resume from suspend, not for a hang.
+const STALE: Duration = Duration::from_secs(10);
 const HELP: &str = "vitals - live system dashboard
 
   --listen ADDR       address to bind (default 127.0.0.1:40300)
@@ -36,6 +38,7 @@ type Message = (&'static str, Arc<str>);
 struct App {
     tx: broadcast::Sender<Message>,
     history: RwLock<VecDeque<Point>>,
+    sampled: RwLock<Option<Instant>>,
     latest: RwLock<Option<(Point, Snapshot)>>,
     hosts: Vec<String>,
 }
@@ -54,6 +57,7 @@ fn collect(app: Arc<App>) {
         // After a suspend, carry on from now instead of replaying missed ticks.
         next = (next + TICK).max(Instant::now());
         let (point, snap) = s.system();
+        *app.sampled.write().unwrap() = Some(Instant::now());
         let watched = app.tx.receiver_count() > 0;
         if watched {
             let _ = app.tx.send(("tick", tick_json(&point, &snap).into()));
@@ -79,6 +83,21 @@ fn collect(app: Arc<App>) {
         }
         n += 1;
     }
+}
+
+fn health(age: Option<Duration>) -> (StatusCode, &'static str) {
+    match age {
+        None => (StatusCode::SERVICE_UNAVAILABLE, "no sample yet"),
+        Some(age) if age > STALE => (StatusCode::SERVICE_UNAVAILABLE, "last sample is stale"),
+        Some(_) => (StatusCode::OK, "ok"),
+    }
+}
+/// The collector can hang (statvfs on a dead mount) while this server still
+/// answers, so report on its last sample. Instant ignores clock changes and,
+/// on Linux, time spent suspended.
+async fn healthz(State(app): State<Arc<App>>) -> Response {
+    let age = app.sampled.read().unwrap().map(|t| t.elapsed());
+    ([(header::CACHE_CONTROL, "no-store")], health(age)).into_response()
 }
 
 async fn history(State(app): State<Arc<App>>) -> Response {
@@ -187,6 +206,7 @@ async fn main() {
     let app = Arc::new(App {
         tx: broadcast::channel(8).0,
         history: RwLock::new(VecDeque::with_capacity(HISTORY)),
+        sampled: RwLock::new(None),
         latest: RwLock::new(None),
         hosts,
     });
@@ -197,6 +217,7 @@ async fn main() {
         std::process::exit(1);
     });
     let router = Router::new()
+        .route("/healthz", get(healthz))
         .route("/api/history", get(history))
         .route("/api/now", get(now))
         .route("/api/stream", get(stream))
@@ -212,6 +233,15 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_follows_the_last_sample() {
+        assert_eq!(health(Some(TICK)), (StatusCode::OK, "ok"));
+        assert_eq!(health(Some(STALE)).0, StatusCode::OK);
+        let stale = health(Some(STALE + TICK));
+        assert_eq!(stale, (StatusCode::SERVICE_UNAVAILABLE, "last sample is stale"));
+        assert_eq!(health(None), (StatusCode::SERVICE_UNAVAILABLE, "no sample yet"));
+    }
 
     #[test]
     fn rejects_foreign_hosts() {
@@ -231,6 +261,7 @@ mod tests {
         let app = Arc::new(App {
             tx: broadcast::channel(8).0,
             history: RwLock::default(),
+            sampled: RwLock::default(),
             latest: RwLock::default(),
             hosts: vec![],
         });
