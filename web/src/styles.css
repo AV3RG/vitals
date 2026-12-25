@@ -111,6 +111,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .counts > button[aria-pressed="true"] { background: var(--hover); color: var(--ink); font-weight: 500; box-shadow: 0 0 0 1px var(--line), inset 0 -2px var(--accent-ink); }
 .counts > button:focus-visible { outline-offset: -2px; }
 .counts strong { font-size: 1.25em; font-variant-numeric: tabular-nums; }
+/* Tighter rows, so the lines below them fit in the panel's default height. */
+.process-counts td { padding-block: min(var(--row), 4px); }
+.process-counts .concentration { margin-top: 6px; }
+.process-counts .concentration span { display: block; }
 h2 a { color: inherit; }
 .panels.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .panels.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -184,6 +188,9 @@ tbody tr:last-child td { border-bottom: 0; }
 table.procs { table-layout: fixed; }
 table.ifaces { white-space: nowrap; }
 .ifaces td { vertical-align: top; font-variant-numeric: tabular-nums; }
+.mounts .meter { min-width: 190px; }
+.mounts th.n { width: 96px; }
+.mounts th:first-child { min-width: 180px; }
 .table-panel > header:has(.check) { flex-wrap: wrap; }
 .check { display: flex; align-items: center; gap: 8px; }
 .note { margin-top: 6px; }

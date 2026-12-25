@@ -261,6 +261,7 @@ mod tests {
         let app = Arc::new(App {
             tx: broadcast::channel(8).0,
             history: RwLock::default(),
+            sampled: RwLock::default(),
             latest: RwLock::default(),
             hosts: vec![],
         });
