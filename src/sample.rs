@@ -87,6 +87,13 @@ pub struct Psi {
     pub some60: f64,
     pub full60: f64,
 }
+/// Installed memory in parts that add up to exactly the total.
+#[derive(Clone, Serialize, Default, Debug, PartialEq)]
+pub struct MemParts {
+    pub used: u64,
+    pub reclaimable: u64,
+    pub free: u64,
+}
 #[derive(Clone, Serialize)]
 pub struct Sensor {
     /// Stable until reboot, unlike chip and label, which can repeat.
@@ -118,6 +125,8 @@ pub struct Gpu {
     pub gtt_used: Option<u64>,
     pub gtt_total: Option<u64>,
     pub watts: Option<f64>,
+    /// The limit in force now, which can be below the highest the card allows.
+    pub watts_limit: Option<f64>,
     pub core_mhz: Option<f64>,
     pub mem_mhz: Option<f64>,
     pub temp: Option<f64>,
@@ -179,6 +188,7 @@ pub struct Snapshot {
     pub mem_total: u64,
     pub mem_available: u64,
     pub mem_cached: u64,
+    pub memory: MemParts,
     pub swap_total: u64,
     pub psi_cpu: Psi,
     pub psi_mem: Psi,
@@ -320,6 +330,15 @@ fn iface_kind(name: &str, devtype: &str, physical: bool, ethernet: bool) -> Opti
         "" if !physical && !ethernet && name.starts_with("tailscale") => Some("Tailscale"),
         _ => None,
     }
+}
+/// MemAvailable is the kernel's own estimate of free memory plus the cache it can
+/// drop. It leaves out Shmem, which is part of Cached but can only be swapped, and
+/// the cache it needs to keep, so adding up the cache fields would claim too much.
+/// The reserve it holds back can also put it below MemFree; that part is in use.
+fn mem_parts(total: u64, available: u64, free: u64) -> MemParts {
+    let available = available.min(total);
+    let free = free.min(available);
+    MemParts { used: total - available, reclaimable: available - free, free }
 }
 /// Bridge, veth and tunnel traffic also crosses the hardware, so adding it
 /// would count it twice.
@@ -523,6 +542,7 @@ impl Sampler {
             })
             .collect();
         let m = |k: &str| mem.get(k).copied().unwrap_or(0);
+        let memory = mem_parts(m("MemTotal"), m("MemAvailable"), m("MemFree"));
         let mut load = [0.0; 3];
         for (slot, v) in load
             .iter_mut()
@@ -549,7 +569,7 @@ impl Sampler {
             iowait,
             threads: pct.iter().skip(1).map(|p| p.0.round() as u8).collect(),
             load1: load[0],
-            mem_used: m("MemTotal").saturating_sub(m("MemAvailable")),
+            mem_used: memory.used,
             swap_used: m("SwapTotal").saturating_sub(m("SwapFree")),
             swap_in: rate(old.swap_in, cur.swap_in),
             swap_out: rate(old.swap_out, cur.swap_out),
@@ -594,6 +614,7 @@ impl Sampler {
             mem_total: m("MemTotal"),
             mem_available: m("MemAvailable"),
             mem_cached: m("Cached") + m("Buffers") + m("SReclaimable"),
+            memory,
             swap_total: m("SwapTotal"),
             psi_cpu,
             psi_mem,
@@ -863,6 +884,8 @@ fn gpus(drm: &Path, temps: &[Sensor], names: &mut HashMap<String, String>) -> Ve
                 gtt_used: num(d.join("mem_info_gtt_used")),
                 gtt_total: num(d.join("mem_info_gtt_total")),
                 watts: sensor("power1_average").or_else(|| sensor("power1_input")).map(|v| v / 1e6),
+                // Integrated GPUs often have no limit to read, or report 0.
+                watts_limit: sensor("power1_cap").filter(|v| *v > 0.0).map(|v| v / 1e6),
                 core_mhz: clock("sclk"),
                 mem_mhz: clock("mclk"),
                 temp: temp("edge").or_else(|| temp("temp1")), // unlabelled on old cards
@@ -915,6 +938,20 @@ mod tests {
             "some avg10=1.50 avg60=2.00 avg300=0 total=1\nfull avg10=0.1 avg60=0.25 avg300=0 total=1",
         );
         assert_eq!((p.some10, p.some60, p.full60), (1.5, 2.0, 0.25));
+    }
+    #[test]
+    fn memory_parts_add_up_to_the_total() {
+        let parts = |used, reclaimable, free| MemParts { used, reclaimable, free };
+        assert_eq!(mem_parts(100, 60, 25), parts(40, 35, 25));
+        // Little cache: the kernel's reserve puts available below free.
+        assert_eq!(mem_parts(100, 20, 25), parts(80, 0, 20));
+        assert_eq!(mem_parts(100, 120, 110), parts(0, 0, 100));
+        assert_eq!(mem_parts(0, 0, 0), MemParts::default());
+        for (total, available, free) in [(100, 60, 25), (100, 20, 25), (100, 120, 5), (7, 0, 9)] {
+            let p = mem_parts(total, available, free);
+            assert_eq!(p.used + p.reclaimable + p.free, total);
+            assert_eq!(p.used, total.saturating_sub(available));
+        }
     }
     #[test]
     fn net_dev_fields() {
@@ -970,7 +1007,8 @@ bad: 1 2",
         assert_eq!(marketing_name(list, "0x1681", "0x01"), None);
         assert_eq!(marketing_name(list, "", ""), None);
     }
-    /// A fake /sys with one awake GPU, one asleep and one with nothing to read.
+    /// A fake /sys with one awake GPU, one asleep, one with nothing to read and
+    /// one whose power limit is 0.
     #[test]
     fn gpu_readings_are_optional_and_skipped_while_asleep() {
         use std::os::unix::fs::symlink;
@@ -981,7 +1019,7 @@ bad: 1 2",
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, value).unwrap();
         };
-        for (i, status) in ["active", "suspended", "unsupported"].iter().enumerate() {
+        for (i, status) in ["active", "suspended", "unsupported", "active"].iter().enumerate() {
             put(&format!("0000:0{i}:00.0/power/runtime_status"), status);
             put(&format!("drm/card{i}/dev"), "");
             symlink(root.join(format!("0000:0{i}:00.0")), root.join(format!("drm/card{i}/device")))
@@ -992,9 +1030,13 @@ bad: 1 2",
             put(&format!("{dev}/gpu_busy_percent"), "7\n");
             put(&format!("{dev}/mem_info_vram_used"), "1024\n");
             put(&format!("{dev}/hwmon/hwmon3/power1_input"), "26382000\n");
+            put(&format!("{dev}/hwmon/hwmon3/power1_cap"), "130000000\n");
+            put(&format!("{dev}/hwmon/hwmon3/power1_cap_max"), "150000000\n");
             put(&format!("{dev}/hwmon/hwmon3/freq1_label"), "sclk\n");
             put(&format!("{dev}/hwmon/hwmon3/freq1_input"), "2200000000\n");
         }
+        put("0000:03:00.0/hwmon/hwmon4/power1_input", "9000000\n");
+        put("0000:03:00.0/hwmon/hwmon4/power1_cap", "0\n");
         let edge = |id: &str, value| Sensor {
             id: id.into(),
             chip: "amdgpu".into(),
@@ -1007,10 +1049,12 @@ bad: 1 2",
         fs::remove_dir_all(&root).unwrap();
 
         assert!(none.is_empty());
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), 4);
         let g = &found[0];
         assert_eq!((g.id.as_str(), g.busy, g.vram_used), ("0000:00:00.0", Some(7.0), Some(1024)));
         assert_eq!((g.watts, g.core_mhz, g.temp), (Some(26.382), Some(2200.0), Some(68.0)));
+        assert_eq!(g.watts_limit, Some(130.0));
+        assert_eq!((found[3].watts, found[3].watts_limit), (Some(9.0), None));
         assert_eq!((g.vram_total, g.mem_mhz, g.temp_hotspot), (None, None, None));
         for (g, asleep) in [(&found[1], true), (&found[2], false)] {
             let (id, name) = (g.id.clone(), g.name.clone());

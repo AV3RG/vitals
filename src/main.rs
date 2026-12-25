@@ -11,7 +11,7 @@ use axum::{
     },
     routing::get,
 };
-use sample::{Point, Sampler};
+use sample::{Point, Sampler, Snapshot};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::{Arc, RwLock};
@@ -39,7 +39,12 @@ struct App {
     tx: broadcast::Sender<Message>,
     history: RwLock<VecDeque<Point>>,
     sampled: RwLock<Option<Instant>>,
+    latest: RwLock<Option<(Point, Snapshot)>>,
     hosts: Vec<String>,
+}
+
+fn tick_json(point: &Point, snap: &Snapshot) -> String {
+    serde_json::json!({ "point": point, "snap": snap }).to_string()
 }
 
 fn collect(app: Arc<App>) {
@@ -55,9 +60,10 @@ fn collect(app: Arc<App>) {
         *app.sampled.write().unwrap() = Some(Instant::now());
         let watched = app.tx.receiver_count() > 0;
         if watched {
-            let msg = serde_json::json!({ "point": point, "snap": snap }).to_string();
-            let _ = app.tx.send(("tick", msg.into()));
+            let _ = app.tx.send(("tick", tick_json(&point, &snap).into()));
         }
+        // Kept as values, so nothing is serialised until someone asks.
+        *app.latest.write().unwrap() = Some((point.clone(), snap));
         {
             let mut h = app.history.write().unwrap();
             if h.len() == HISTORY {
@@ -97,6 +103,20 @@ async fn healthz(State(app): State<Arc<App>>) -> Response {
 async fn history(State(app): State<Arc<App>>) -> Response {
     let body = serde_json::to_string(&*app.history.read().unwrap()).unwrap_or_default();
     ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+async fn now(State(app): State<Arc<App>>) -> Response {
+    let body = app.latest.read().unwrap().as_ref().map(|(point, snap)| tick_json(point, snap));
+    let no_store = (header::CACHE_CONTROL, "no-store");
+    match body {
+        Some(body) => {
+            ([(header::CONTENT_TYPE, "application/json"), no_store], body).into_response()
+        }
+        None => {
+            (StatusCode::SERVICE_UNAVAILABLE, [no_store], "No reading yet. Try again in a second.")
+                .into_response()
+        }
+    }
 }
 
 async fn stream(State(app): State<Arc<App>>) -> impl IntoResponse {
@@ -187,6 +207,7 @@ async fn main() {
         tx: broadcast::channel(8).0,
         history: RwLock::new(VecDeque::with_capacity(HISTORY)),
         sampled: RwLock::new(None),
+        latest: RwLock::new(None),
         hosts,
     });
     let worker = app.clone();
@@ -198,6 +219,7 @@ async fn main() {
     let router = Router::new()
         .route("/healthz", get(healthz))
         .route("/api/history", get(history))
+        .route("/api/now", get(now))
         .route("/api/stream", get(stream))
         .fallback(get(asset))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -232,5 +254,32 @@ mod tests {
         assert!(check("localhost:40300") && check("LOCALHOST") && check("[::1]:40300"));
         assert!(!check("evil.example:40300") && !check("localhost.evil.example"));
         assert!(!host_ok(&HeaderMap::new(), &allowed));
+    }
+
+    #[tokio::test]
+    async fn now_returns_the_latest_reading_once_there_is_one() {
+        let app = Arc::new(App {
+            tx: broadcast::channel(8).0,
+            history: RwLock::default(),
+            latest: RwLock::default(),
+            hosts: vec![],
+        });
+        let res = now(State(app.clone())).await;
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+
+        for t in [1, 2] {
+            let point = Point { t, ..Default::default() };
+            let snap = Snapshot { mem_total: t * 10, ..Default::default() };
+            *app.latest.write().unwrap() = Some((point, snap));
+            let res = now(State(app.clone())).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(res.headers()[header::CONTENT_TYPE], "application/json");
+            let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v.as_object().unwrap().len(), 2);
+            assert_eq!((&v["point"]["t"], &v["snap"]["mem_total"]), (&t.into(), &(t * 10).into()));
+        }
     }
 }

@@ -29,13 +29,15 @@ export interface Iface {
 export interface Gpu {
   id: string; name: string; supported: boolean; asleep: boolean; busy: number | null;
   vram_used: number | null; vram_total: number | null; gtt_used: number | null; gtt_total: number | null;
-  watts: number | null; core_mhz: number | null; mem_mhz: number | null;
+  watts: number | null; watts_limit: number | null; core_mhz: number | null; mem_mhz: number | null;
   temp: number | null; temp_hotspot: number | null; temp_mem: number | null;
 }
 export interface Snapshot {
   host: string; kernel: string; cpu_model: string; uptime: number;
   load: number[]; cores: number[]; core_mhz: number[]; max_mhz: number;
   mem_total: number; mem_available: number; mem_cached: number; swap_total: number;
+  /** Adds up to exactly mem_total. */
+  memory: { used: number; reclaimable: number; free: number };
   psi_cpu: Psi; psi_mem: Psi; psi_io: Psi;
   temps: Sensor[]; fans: Sensor[];
   mounts: { path: string; device: string; total: number; used: number }[];

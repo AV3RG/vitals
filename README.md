@@ -17,6 +17,13 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
 - `GET /healthz` is for uptime monitors: 200 `ok`, or 503 with a reason when
   there is no sample yet or the last is over 10 seconds old. A monitor that uses
   another hostname needs `--allow-host NAME`.
+- `GET /api/now` returns the newest reading once, in the same shape as a `tick`,
+  for scripts and status bars. It answers 503 until the first sample. Processes
+  are left out: listing them needs a costly scan that only runs for viewers, and
+  command lines are sensitive.
+  ```sh
+  curl -sf http://127.0.0.1:40300/api/now | jq '.point.cpu, .snap.mem_available'
+  ```
 - `/` is the whole machine on one page; `/cpu`, `/memory`, `/disk`, `/network`,
   `/temperature`, `/gpu` and `/processes` go deeper.
 - The main screen is a grid: **Edit layout** moves, resizes, adds and removes
