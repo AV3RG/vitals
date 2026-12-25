@@ -118,6 +118,8 @@ pub struct Gpu {
     pub gtt_used: Option<u64>,
     pub gtt_total: Option<u64>,
     pub watts: Option<f64>,
+    /// The limit in force now, which can be below the highest the card allows.
+    pub watts_limit: Option<f64>,
     pub core_mhz: Option<f64>,
     pub mem_mhz: Option<f64>,
     pub temp: Option<f64>,
@@ -863,6 +865,8 @@ fn gpus(drm: &Path, temps: &[Sensor], names: &mut HashMap<String, String>) -> Ve
                 gtt_used: num(d.join("mem_info_gtt_used")),
                 gtt_total: num(d.join("mem_info_gtt_total")),
                 watts: sensor("power1_average").or_else(|| sensor("power1_input")).map(|v| v / 1e6),
+                // Integrated GPUs often have no limit to read, or report 0.
+                watts_limit: sensor("power1_cap").filter(|v| *v > 0.0).map(|v| v / 1e6),
                 core_mhz: clock("sclk"),
                 mem_mhz: clock("mclk"),
                 temp: temp("edge").or_else(|| temp("temp1")), // unlabelled on old cards
@@ -970,7 +974,8 @@ bad: 1 2",
         assert_eq!(marketing_name(list, "0x1681", "0x01"), None);
         assert_eq!(marketing_name(list, "", ""), None);
     }
-    /// A fake /sys with one awake GPU, one asleep and one with nothing to read.
+    /// A fake /sys with one awake GPU, one asleep, one with nothing to read and
+    /// one whose power limit is 0.
     #[test]
     fn gpu_readings_are_optional_and_skipped_while_asleep() {
         use std::os::unix::fs::symlink;
@@ -981,7 +986,7 @@ bad: 1 2",
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, value).unwrap();
         };
-        for (i, status) in ["active", "suspended", "unsupported"].iter().enumerate() {
+        for (i, status) in ["active", "suspended", "unsupported", "active"].iter().enumerate() {
             put(&format!("0000:0{i}:00.0/power/runtime_status"), status);
             put(&format!("drm/card{i}/dev"), "");
             symlink(root.join(format!("0000:0{i}:00.0")), root.join(format!("drm/card{i}/device")))
@@ -992,9 +997,13 @@ bad: 1 2",
             put(&format!("{dev}/gpu_busy_percent"), "7\n");
             put(&format!("{dev}/mem_info_vram_used"), "1024\n");
             put(&format!("{dev}/hwmon/hwmon3/power1_input"), "26382000\n");
+            put(&format!("{dev}/hwmon/hwmon3/power1_cap"), "130000000\n");
+            put(&format!("{dev}/hwmon/hwmon3/power1_cap_max"), "150000000\n");
             put(&format!("{dev}/hwmon/hwmon3/freq1_label"), "sclk\n");
             put(&format!("{dev}/hwmon/hwmon3/freq1_input"), "2200000000\n");
         }
+        put("0000:03:00.0/hwmon/hwmon4/power1_input", "9000000\n");
+        put("0000:03:00.0/hwmon/hwmon4/power1_cap", "0\n");
         let edge = |id: &str, value| Sensor {
             id: id.into(),
             chip: "amdgpu".into(),
@@ -1007,10 +1016,12 @@ bad: 1 2",
         fs::remove_dir_all(&root).unwrap();
 
         assert!(none.is_empty());
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), 4);
         let g = &found[0];
         assert_eq!((g.id.as_str(), g.busy, g.vram_used), ("0000:00:00.0", Some(7.0), Some(1024)));
         assert_eq!((g.watts, g.core_mhz, g.temp), (Some(26.382), Some(2200.0), Some(68.0)));
+        assert_eq!(g.watts_limit, Some(130.0));
+        assert_eq!((found[3].watts, found[3].watts_limit), (Some(9.0), None));
         assert_eq!((g.vram_total, g.mem_mhz, g.temp_hotspot), (None, None, None));
         for (g, asleep) in [(&found[1], true), (&found[2], false)] {
             let (id, name) = (g.id.clone(), g.name.clone());

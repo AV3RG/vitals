@@ -297,7 +297,7 @@ const GPU_CHARTS = [
   { key: "watts", title: "Power", format: watts, floor: 10, hint: "As the driver reports it. For integrated graphics this can cover the whole processor." },
   { key: "temp", title: "Temperature", format: temp, max: 100 },
 ] as const;
-const both = (used: number | null, total: number | null) => used != null && total != null && `${bytes(used)} of ${bytes(total)}`;
+const both = (used: number | null, total: number | null, format = bytes) => used != null && total != null && `${format(used)} of ${format(total)}`;
 const maybe = (v: number | null, format: (v: number) => string) => v != null && format(v);
 
 function GpuDetail({ gpu, points, minutes }: Pick<ViewProps, "points" | "minutes"> & { gpu: Gpu }) {
@@ -315,7 +315,7 @@ function GpuDetail({ gpu, points, minutes }: Pick<ViewProps, "points" | "minutes
         ["Load", maybe(gpu.busy, pct)],
         ["Video memory", both(gpu.vram_used, gpu.vram_total)],
         ["Shared memory", both(gpu.gtt_used, gpu.gtt_total)],
-        ["Power", maybe(gpu.watts, watts)],
+        ["Power", both(gpu.watts, gpu.watts_limit, watts) || maybe(gpu.watts, watts)],
         ["Core clock", maybe(gpu.core_mhz, mhz)],
         ["Memory clock", maybe(gpu.mem_mhz, mhz)],
         ["Temperature", maybe(gpu.temp, temp)],
