@@ -50,7 +50,7 @@ export function App() {
           : (
             <>
               <Detail {...view} page={page} />
-              {sort && <Processes key={page} procs={procs} prefs={prefs} set={set} by={sort} />}
+              {sort && <Processes key={page} procs={procs} prefs={prefs} set={set} by={sort} counts={page === "processes"} />}
             </>
           )}
       </main>

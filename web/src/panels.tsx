@@ -1,5 +1,6 @@
 import { CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
+import { ProcessCountsPanel } from "./ProcessCounts";
 import { Meter, type Series, SmallCharts, TimeChart } from "./charts";
 import { type Point, type Proc, type Snapshot, diagnose, nameSensors } from "./data";
 import { type Prefs, bytes, duration, memBase, ms, netRate, pct, procCpu, rate, rpm, temp } from "./prefs";
@@ -229,6 +230,7 @@ export const PANELS: Record<string, Panel> = {
   "top-cpu": { name: "Top applications by CPU", w: 6, h: 21, minW: 4, minH: 8, render: (v) => <TopApps title="Top applications by CPU" procs={v.procs} by={byCpu} /> },
   "top-memory": { name: "Top applications by memory", w: 6, h: 21, minW: 4, minH: 8, render: (v) => <TopApps title="Top applications by memory" procs={v.procs} by={byMemory} /> },
   "top-disk": { name: "Top applications by disk", w: 6, h: 21, minW: 4, minH: 8, render: (v) => <TopApps title="Top applications by disk" procs={v.procs} by={byDisk} /> },
+  "process-counts": { name: "Process counts", w: 4, h: 17, minW: 2, minH: 5, render: (v) => <ProcessCountsPanel procs={v.procs} /> },
   threads: { name: "Usage by thread", w: 12, h: 26, minW: 4, minH: 8, render: (v) => <Threads {...v} /> },
   "sensor-charts": { name: "Temperature by sensor", w: 12, h: 21, minW: 4, minH: 9, has: (s) => s.temps.length > 0, render: (v) => <SensorCharts {...v} /> },
   sensors: { name: "Temperature sensors", w: 4, h: 14, minW: 2, minH: 5, has: (s) => s.temps.length > 0, render: (v) => <Sensors snap={v.snap} /> },
