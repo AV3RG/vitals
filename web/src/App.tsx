@@ -16,7 +16,7 @@ export function App() {
   const [paused, setPaused] = useState(false);
   const [editing, setEditing] = useState(false);
   const page = usePage();
-  const { points, snap, procs, status } = useLive(paused, prefs.refresh);
+  const { points, snap, procs, history, status } = useLive(paused, prefs.refresh);
   configure(prefs, snap?.cores.length ?? 1);
 
   useEffect(() => { if (page) setEditing(false); }, [page]);
@@ -33,7 +33,7 @@ export function App() {
         </h1>
         <div className="actions">
           <span className={`status ${status}`} role="status"><i />{STATUS[status]}</span>
-          {page !== "processes" && page !== "settings" && (
+          {page !== "settings" && (
             <div className="segmented" role="group" aria-label="Time range">
               {[1, 5, 15].map((m) => <button key={m} aria-pressed={prefs.range === m} onClick={() => set({ range: m })}>{m} min</button>)}
             </div>
@@ -50,7 +50,7 @@ export function App() {
           : (
             <>
               <Detail {...view} page={page} />
-              {sort && <Processes key={page} procs={procs} prefs={prefs} set={set} by={sort} />}
+              {sort && <Processes key={page} procs={procs} history={history} prefs={prefs} set={set} by={sort} />}
             </>
           )}
       </main>

@@ -1,23 +1,27 @@
 import { ArrowDown, ArrowUp, X } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type Series, Sparkline, TimeChart } from "./charts";
 import type { Proc } from "./data";
-import { COLUMN_NAMES, type Column, type Prefs, type SetPrefs, bytes, duration, procCpu, rate } from "./prefs";
+import { GROUPS, type Grouping, type ProcHistory, type ProcPoint, procId } from "./history";
+import { COLUMN_NAMES, type Column, type Prefs, type SetPrefs, bytes, cpuShare, duration, memBase, pct, procCpu, rate } from "./prefs";
 
-export type SortKey = "name" | "count" | Exclude<Column, "command">;
+type ValueColumn = Exclude<Column, "command" | "history">;
+export type SortKey = "name" | "count" | ValueColumn;
 interface Row {
   key: string; name: string; count: number; depth: number; pid?: number; cmd: string;
   cpu: number; rss: number; swap: number; read: number | null; write: number | null; threads: number;
   user: string | null; nice: number | null; age: number | null;
+  /** History ids of the processes in this row. */
+  members: string[];
 }
 const STATES: Record<string, string> = {
   R: "Running", S: "Sleeping", D: "Waiting on disk", Z: "Zombie", T: "Stopped", I: "Idle", t: "Traced",
 };
 const VIEWS = [["none", "List"], ["tree", "Tree"], ["app", "By app"], ["folder", "By folder"]] as const;
-const home = (p: string) => p.replace(/^\/home\/[^/]+/, "~");
 const plus = (a: number | null, b: number | null) => (a == null ? b : b == null ? a : a + b);
 const none = <span className="dim">–</span>;
 const io = (v: number | null) => (v == null ? <span className="dim" title="Needs root to read">n/a</span> : v ? rate(v) : none);
-const CELLS: Record<Exclude<Column, "command">, (r: Row) => ReactNode> = {
+const CELLS: Record<ValueColumn, (r: Row) => ReactNode> = {
   cpu: (r) => procCpu(r.cpu), rss: (r) => bytes(r.rss), swap: (r) => (r.swap ? bytes(r.swap) : none),
   read: (r) => io(r.read), write: (r) => io(r.write), threads: (r) => r.threads,
   user: (r) => r.user ?? none, nice: (r) => r.nice ?? none, age: (r) => (r.age == null ? none : duration(r.age)),
@@ -25,7 +29,7 @@ const CELLS: Record<Exclude<Column, "command">, (r: Row) => ReactNode> = {
 
 const isKernel = (p: Proc) => p.pid === 2 || p.ppid === 2; // kthreadd and its children
 const command = (p: Proc) => p.cmd || (isKernel(p) ? "[kernel thread]" : p.state === "Z" ? "[ended, waiting for its parent to clear it]" : "[no command]");
-const single = (p: Proc, depth = 0): Row => ({ ...p, key: String(p.pid), cmd: command(p), count: 1, depth });
+const single = (p: Proc, depth = 0): Row => ({ ...p, key: String(p.pid), cmd: command(p), count: 1, depth, members: [procId(p)] });
 
 function grouped(procs: Proc[], keyOf: (p: Proc) => string): Row[] {
   const map = new Map<string, Row>();
@@ -36,6 +40,7 @@ function grouped(procs: Proc[], keyOf: (p: Proc) => string): Row[] {
       continue;
     }
     r.count++;
+    r.members.push(procId(p));
     r.cpu += p.cpu; r.rss += p.rss; r.swap += p.swap; r.threads += p.threads;
     r.read = plus(r.read, p.read); r.write = plus(r.write, p.write);
   }
@@ -61,14 +66,47 @@ function tree(procs: Proc[], compare: (a: Row, b: Row) => number): Row[] {
   return out;
 }
 
-export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Proc[] | null; prefs: Prefs; set: SetPrefs; by?: SortKey }) {
+const CPU: Series<ProcPoint>[] = [{ label: "CPU", slot: 1, get: (p) => p.cpu && cpuShare(p.cpu) }];
+const MEMORY: Series<ProcPoint>[] = [{ label: "Memory", slot: 1, get: (p) => p.rss }];
+const DISK: Series<ProcPoint>[] = [
+  { label: "Read", slot: 1, get: (p) => p.read },
+  { label: "Write", slot: 2, get: (p) => p.write },
+];
+const NOTE = "Graphs start when this page opens.";
+function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; minutes: number }) {
+  const points = useMemo(() => history.of(procId(proc), minutes), [proc, history, minutes]);
+  const chart = { points, minutes };
+  return (
+    <>
+      <p className="dim note">{NOTE}</p>
+      <TimeChart {...chart} title="CPU" series={CPU} format={pct} floor={cpuShare(100)} />
+      <TimeChart {...chart} title="Memory" series={MEMORY} format={bytes} unit={memBase()} />
+      {proc.read == null && proc.write == null
+        ? <section className="panel"><header><h2>Disk</h2></header><p className="dim">Not readable. This process's disk use needs root.</p></section>
+        : <TimeChart {...chart} title="Disk" series={DISK} format={rate} floor={1e5} />}
+    </>
+  );
+}
+
+const sparkLabel = (now: number, peak: number) => `CPU now ${procCpu(now)}, peak ${procCpu(peak)}`;
+const HistoryCell = memo(function HistoryCell({ row, group, history, minutes }: { row: Row; group: Grouping | null; history: ProcHistory; minutes: number }) {
+  const read = useCallback(
+    () => (group ? history.groupCpu(group, row.key, row.members, minutes) : history.cpu(row.members, minutes)).map((p) => ({ t: p.t, v: p.cpu })),
+    [row, group, history, minutes],
+  );
+  return <td className="history"><Sparkline read={read} minutes={minutes} floor={100} label={sparkLabel} /></td>;
+});
+
+export function Processes({ procs, history, prefs, set, by: first = "cpu" }: { procs: Proc[] | null; history: ProcHistory; prefs: Prefs; set: SetPrefs; by?: SortKey }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: first, desc: true });
   const [extra, setExtra] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const group = prefs.procGroup;
-  const summed = group === "app" || group === "folder";
+  const grouping = group === "app" || group === "folder" ? group : null;
+  const summed = grouping != null;
+  const { minutes, full } = history.span(prefs.range);
   const limit = prefs.procRows + extra;
 
   useEffect(() => {
@@ -98,8 +136,7 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
       return dir * (order || 0) || b.rss - a.rss;
     };
     const sorted = group === "tree" ? tree(match, compare)
-      : (group === "app" ? grouped(match, (p) => p.name)
-        : group === "folder" ? grouped(match, (p) => (p.cwd ? home(p.cwd) : "Not readable (other users)"))
+      : (grouping ? grouped(match, GROUPS[grouping])
         : match.map((p) => single(p))).sort(compare);
     const view = JSON.stringify([q, group, sort, prefs.procKernel]);
     const { order } = held.current;
@@ -111,7 +148,7 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
 
   const detail = selected == null ? null : procs?.find((p) => p.pid === selected);
   const by = (key: SortKey) => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key !== "name" && key !== "user" }));
-  const columns = prefs.procColumns.filter((c) => c !== "command");
+  const columns = prefs.procColumns.filter((c): c is Exclude<Column, "command"> => c !== "command");
   const showCommand = !summed && prefs.procColumns.includes("command");
   const head = (k: SortKey, label: string) => (
     <th key={k} className={k === "name" ? "name" : "n"} aria-sort={sort.key === k ? (sort.desc ? "descending" : "ascending") : undefined}>
@@ -142,14 +179,15 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
             ))}
           </div>
         </details>
+        {!full && prefs.procColumns.includes("history") && <span className="dim note">{NOTE}</span>}
       </div>
       <section className="panel table-panel">
         <div className="table-wrap">
-          <table className={`procs ${showCommand ? "with-command" : ""}`} style={{ minWidth: 230 + columns.length * 96 + (showCommand ? 260 : 0) }}>
+          <table className={`procs ${showCommand ? "with-command" : ""}`} style={{ minWidth: 230 + columns.length * 96 + (columns.includes("history") ? 68 : 0) + (showCommand ? 260 : 0) }}>
             <thead>
               <tr>
                 {head("name", "Name")}
-                {columns.map((c) => head(c, COLUMN_NAMES[c]))}
+                {columns.map((c) => (c === "history" ? <th key={c} className="history">CPU history, {minutes} min</th> : head(c, COLUMN_NAMES[c])))}
                 {summed && head("count", "Processes")}
                 {showCommand && <th className="cmd">Command</th>}
               </tr>
@@ -163,7 +201,9 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
                       {r.pid ? <><button onClick={() => setSelected(r.pid!)}>{r.name}</button> <span className="pid">{r.pid}</span></> : r.name}
                     </span>
                   </td>
-                  {columns.map((c) => <td key={c} className="n">{CELLS[c](r)}</td>)}
+                  {columns.map((c) => (c === "history"
+                    ? <HistoryCell key={c} row={r} group={grouping} history={history} minutes={minutes} />
+                    : <td key={c} className="n">{CELLS[c](r)}</td>))}
                   {summed && <td className="n">{r.count}</td>}
                   {showCommand && <td className="cmd" title={r.cmd}>{r.cmd}</td>}
                 </tr>
@@ -177,6 +217,7 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
           <span>
             Showing {Math.min(limit, rows.length)} of {rows.length}. 100% CPU is {prefs.cpuScale === "machine" ? "the whole CPU" : "one full thread"}.
             Shared memory counts towards every process using it.
+            {columns.includes("history") && " The top of a history graph is one full thread, or the peak if higher."}
           </span>
           {rows.length > limit && <button className="btn" onClick={() => setExtra(extra + 100)}>Show more</button>}
         </footer>
@@ -197,6 +238,7 @@ export function Processes({ procs, prefs, set, by: first = "cpu" }: { procs: Pro
                   ["Niceness", detail.nice], ["Running for", duration(detail.age)],
                 ] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
               </dl>
+              <Graphs proc={detail} history={history} minutes={minutes} />
               <h3>Folder</h3><code>{detail.cwd ?? "Not readable"}</code>
               <h3>Command</h3><code>{command(detail)}</code>
             </>
