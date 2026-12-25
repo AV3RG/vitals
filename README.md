@@ -3,6 +3,8 @@
 A live system dashboard for one Linux machine. A Rust collector reads `/proc`
 and `/sys` and streams to a React page; both ship in one binary.
 
+![Main screen of Vitals, showing example data](docs/screenshot.png)
+
 Needs Linux with systemd, a recent stable Rust, and Node.js.
 
     ./install.sh        # build, install and restart the user service
@@ -20,3 +22,7 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
   someone has the page open.
 - There is no login, and command lines are visible. It listens on localhost
   only and refuses unknown hostnames; see `vitals --help` before changing that.
+
+## Licence
+
+[MIT](LICENSE)
