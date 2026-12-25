@@ -206,6 +206,8 @@ tr.click { cursor: pointer; }
 .drawer .panel { padding: 0; border: 0; background: none; margin-top: 16px; }
 .drawer .panel > header { margin-bottom: 6px; }
 .drawer .plot { height: 110px; }
+.drawer .copy-head { display: flex; align-items: center; gap: 4px; margin: 10px 0 1px; }
+.drawer .copy-head h3 { margin: 0; line-height: 24px; }
 .drawer .graph-note { margin: 16px 0 -8px; }
 code { display: block; font: 0.92em/1.5 var(--mono); overflow-wrap: anywhere; }
 
