@@ -140,6 +140,12 @@ h2 a { color: inherit; }
 .track.warning { --c: var(--warning); }
 .track.critical { --c: var(--critical); }
 .track i { display: block; height: 100%; background: var(--c); }
+.split { display: flex; gap: 2px; height: 14px; }
+.split i { flex: 0 1 0; min-width: 1px; }
+.parts { display: grid; gap: 12px 24px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); margin-top: 12px; }
+.parts i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; }
+.parts b { font-weight: 500; }
+.parts dd { font-variant-numeric: tabular-nums; }
 .small { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
 .small div { display: flex; gap: 10px; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
 .small b { margin-left: auto; font-weight: 500; }

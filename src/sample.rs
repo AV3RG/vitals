@@ -87,6 +87,13 @@ pub struct Psi {
     pub some60: f64,
     pub full60: f64,
 }
+/// Installed memory in parts that add up to exactly the total.
+#[derive(Clone, Serialize, Default, Debug, PartialEq)]
+pub struct MemParts {
+    pub used: u64,
+    pub reclaimable: u64,
+    pub free: u64,
+}
 #[derive(Clone, Serialize)]
 pub struct Sensor {
     /// Stable until reboot, unlike chip and label, which can repeat.
@@ -181,6 +188,7 @@ pub struct Snapshot {
     pub mem_total: u64,
     pub mem_available: u64,
     pub mem_cached: u64,
+    pub memory: MemParts,
     pub swap_total: u64,
     pub psi_cpu: Psi,
     pub psi_mem: Psi,
@@ -322,6 +330,15 @@ fn iface_kind(name: &str, devtype: &str, physical: bool, ethernet: bool) -> Opti
         "" if !physical && !ethernet && name.starts_with("tailscale") => Some("Tailscale"),
         _ => None,
     }
+}
+/// MemAvailable is the kernel's own estimate of free memory plus the cache it can
+/// drop. It leaves out Shmem, which is part of Cached but can only be swapped, and
+/// the cache it needs to keep, so adding up the cache fields would claim too much.
+/// The reserve it holds back can also put it below MemFree; that part is in use.
+fn mem_parts(total: u64, available: u64, free: u64) -> MemParts {
+    let available = available.min(total);
+    let free = free.min(available);
+    MemParts { used: total - available, reclaimable: available - free, free }
 }
 /// Bridge, veth and tunnel traffic also crosses the hardware, so adding it
 /// would count it twice.
@@ -525,6 +542,7 @@ impl Sampler {
             })
             .collect();
         let m = |k: &str| mem.get(k).copied().unwrap_or(0);
+        let memory = mem_parts(m("MemTotal"), m("MemAvailable"), m("MemFree"));
         let mut load = [0.0; 3];
         for (slot, v) in load
             .iter_mut()
@@ -551,7 +569,7 @@ impl Sampler {
             iowait,
             threads: pct.iter().skip(1).map(|p| p.0.round() as u8).collect(),
             load1: load[0],
-            mem_used: m("MemTotal").saturating_sub(m("MemAvailable")),
+            mem_used: memory.used,
             swap_used: m("SwapTotal").saturating_sub(m("SwapFree")),
             swap_in: rate(old.swap_in, cur.swap_in),
             swap_out: rate(old.swap_out, cur.swap_out),
@@ -596,6 +614,7 @@ impl Sampler {
             mem_total: m("MemTotal"),
             mem_available: m("MemAvailable"),
             mem_cached: m("Cached") + m("Buffers") + m("SReclaimable"),
+            memory,
             swap_total: m("SwapTotal"),
             psi_cpu,
             psi_mem,
@@ -919,6 +938,20 @@ mod tests {
             "some avg10=1.50 avg60=2.00 avg300=0 total=1\nfull avg10=0.1 avg60=0.25 avg300=0 total=1",
         );
         assert_eq!((p.some10, p.some60, p.full60), (1.5, 2.0, 0.25));
+    }
+    #[test]
+    fn memory_parts_add_up_to_the_total() {
+        let parts = |used, reclaimable, free| MemParts { used, reclaimable, free };
+        assert_eq!(mem_parts(100, 60, 25), parts(40, 35, 25));
+        // Little cache: the kernel's reserve puts available below free.
+        assert_eq!(mem_parts(100, 20, 25), parts(80, 0, 20));
+        assert_eq!(mem_parts(100, 120, 110), parts(0, 0, 100));
+        assert_eq!(mem_parts(0, 0, 0), MemParts::default());
+        for (total, available, free) in [(100, 60, 25), (100, 20, 25), (100, 120, 5), (7, 0, 9)] {
+            let p = mem_parts(total, available, free);
+            assert_eq!(p.used + p.reclaimable + p.free, total);
+            assert_eq!(p.used, total.saturating_sub(available));
+        }
     }
     #[test]
     fn net_dev_fields() {
