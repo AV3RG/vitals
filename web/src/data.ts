@@ -6,6 +6,8 @@ export interface Point {
   t: number;
   cpu: number; user: number; system: number; iowait: number; load1: number;
   threads: number[];
+  /** Both include kernel threads. */
+  proc_total: number | null; thread_total: number | null;
   mem_used: number; swap_used: number; swap_in: number; swap_out: number;
   disk_read: number; disk_write: number; disk_wait_ms: number; disk_util: number;
   net_rx: number; net_tx: number;

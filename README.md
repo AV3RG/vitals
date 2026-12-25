@@ -29,8 +29,9 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
 - The main screen is a grid: **Edit layout** moves, resizes, adds and removes
   panels. Layout and settings are kept per browser and can be exported.
 - History is in memory and restarts empty. Processes are only scanned while
-  someone has the page open. Per-process graphs are collected in the browser,
-  so they start when the page opens.
+  someone has the page open, but how many there are is recorded all the time.
+  Per-process graphs are collected in the browser, so they start when the page
+  opens.
 - GPU load, memory, power and clocks come from the `amdgpu` driver, as does GPU
   use by process. A sleeping GPU is left alone and shown as asleep. NVIDIA is
   not supported. Other users' processes need root to read.

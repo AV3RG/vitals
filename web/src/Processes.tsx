@@ -231,7 +231,7 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
             ))}
           </div>
         </details>
-        {!full && prefs.procColumns.includes("history") && <span className="dim">{NOTE}</span>}
+        {!full && prefs.procColumns.includes("history") && <span className="dim">CPU history starts when this page opens.</span>}
       </div>
       <section className="panel table-panel">
         <div className="table-wrap">
