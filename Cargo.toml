@@ -7,7 +7,7 @@ description = "Live system dashboard: Rust collector, React UI, one binary"
 
 [dependencies]
 axum = "0.8"
-nix = { version = "0.32", features = ["fs", "feature"] }
+nix = { version = "0.32", features = ["fs", "feature", "net"] }
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

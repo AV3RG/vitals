@@ -176,6 +176,11 @@ tbody tr:last-child td { border-bottom: 0; }
 .table-panel :is(td, th):last-child { padding-right: var(--pad); }
 .table-panel tbody tr:hover, tr[aria-selected="true"] { background: var(--hover); }
 table.procs { table-layout: fixed; }
+table.ifaces { white-space: nowrap; }
+.ifaces td { vertical-align: top; font-variant-numeric: tabular-nums; }
+.table-panel > header:has(.check) { flex-wrap: wrap; }
+.check { display: flex; align-items: center; gap: 8px; }
+.note { margin-top: 6px; }
 .procs th.n { width: 96px; }
 .procs th.history { width: calc(11em + 20px); }
 .procs :is(th, td).history { padding-left: 20px; white-space: nowrap; }

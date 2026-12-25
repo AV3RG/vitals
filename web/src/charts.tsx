@@ -12,6 +12,8 @@ export interface Series<P = Point> {
 interface ChartProps<P> {
   title: string;
   hint?: string;
+  /** Always shown under the chart, unlike `hint`. */
+  note?: string;
   /** Page the title opens. */
   to?: Page;
   points: P[];
@@ -65,7 +67,7 @@ function linePath<P extends Timed>(points: P[], get: Series<P>["get"], x: (t: nu
 }
 
 export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartProps<P>) {
-  const { title, hint, to, points, minutes, series, format, floor = 1, unit = 1000 } = props;
+  const { title, hint, note, to, points, minutes, series, format, floor = 1, unit = 1000 } = props;
   const [ref, { width, H }] = useSize();
   const [hoverT, setHoverT] = useState<number | null>(null);
   const [table, setTable] = useState(false);
@@ -176,6 +178,7 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
           </li>
         ))}
       </ul>
+      {note && <p className="dim note">{note}</p>}
     </section>
   );
 }) as <P extends Timed = Point>(props: ChartProps<P>) => ReactNode; // memo() drops the type parameter

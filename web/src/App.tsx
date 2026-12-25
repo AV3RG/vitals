@@ -49,7 +49,7 @@ export function App() {
           : !page ? <Home key={String(editing)} {...view} prefs={prefs} set={set} editing={editing} setEditing={setEditing} />
           : (
             <>
-              <Detail {...view} page={page} />
+              <Detail {...view} page={page} prefs={prefs} set={set} />
               {sort && <Processes key={page} procs={procs} history={history} prefs={prefs} set={set} by={sort} counts={page === "processes"} />}
             </>
           )}
