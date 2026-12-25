@@ -105,6 +105,12 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .stats :is(strong, span) { display: block; white-space: pre-wrap; }
 .stats span:last-child { font-variant-numeric: tabular-nums; }
 .stats strong { font-size: 1.55em; font-weight: 500; line-height: 1.35; color: var(--ink); }
+.counts { grid-template-columns: repeat(auto-fit, minmax(11em, 1fr)); }
+.counts > * { padding: 6px var(--pad); min-width: 0; box-shadow: 0 0 0 1px var(--line); color: var(--muted); text-align: left; }
+.counts > button:hover { background: var(--hover); }
+.counts > button[aria-pressed="true"] { background: var(--hover); color: var(--ink); font-weight: 500; box-shadow: 0 0 0 1px var(--line), inset 0 -2px var(--accent-ink); }
+.counts > button:focus-visible { outline-offset: -2px; }
+.counts strong { font-size: 1.25em; font-variant-numeric: tabular-nums; }
 h2 a { color: inherit; }
 .panels.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .panels.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -187,10 +193,13 @@ tr.click { cursor: pointer; }
 .drawer header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .drawer h2 { overflow-wrap: anywhere; }
 .drawer dl > div { display: flex; justify-content: space-between; gap: 16px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.drawer .link { text-align: right; overflow-wrap: anywhere; color: var(--accent-ink); }
+.drawer .link:hover { text-decoration: underline; }
+.drawer .note { margin-top: 10px; }
 .drawer .panel { padding: 0; border: 0; background: none; margin-top: 16px; }
 .drawer .panel > header { margin-bottom: 6px; }
 .drawer .plot { height: 110px; }
-.drawer .note { margin: 16px 0 -8px; }
+.drawer .graph-note { margin: 16px 0 -8px; }
 code { display: block; font: 0.92em/1.5 var(--mono); overflow-wrap: anywhere; }
 
 @media (max-width: 1100px) {
@@ -201,6 +210,9 @@ code { display: block; font: 0.92em/1.5 var(--mono); overflow-wrap: anywhere; }
     .status { font-size: 0; margin-right: 0; gap: 0; }
   main { padding: 12px 16px; }
   .panels.three, .panels.two { grid-template-columns: minmax(0, 1fr); }
+  .counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .counts > * { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .counts strong { font-size: 1em; }
   .small, .small.three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .small div > * { white-space: nowrap; }
