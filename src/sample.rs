@@ -90,6 +90,13 @@ pub struct Psi {
     pub some60: f64,
     pub full60: f64,
 }
+/// Installed memory in parts that add up to exactly the total.
+#[derive(Clone, Serialize, Default, Debug, PartialEq)]
+pub struct MemParts {
+    pub used: u64,
+    pub reclaimable: u64,
+    pub free: u64,
+}
 #[derive(Clone, Serialize)]
 pub struct Sensor {
     /// Stable until reboot, unlike chip and label, which can repeat.
@@ -104,6 +111,18 @@ pub struct Mount {
     pub device: String,
     pub total: u64,
     pub used: u64,
+    /// Kernel name of the device, such as dm-0 for a /dev/mapper one.
+    pub block: Option<String>,
+    /// For the whole device. None when it can't be measured, which isn't the same as idle.
+    pub activity: Option<Activity>,
+    /// Other places mounted from the same device, whose activity is counted here too.
+    pub shared: Vec<String>,
+}
+#[derive(Clone, Copy, Serialize, Debug, PartialEq)]
+pub struct Activity {
+    pub read: f64,
+    pub write: f64,
+    pub util: f64,
 }
 /// None means the driver doesn't report it, or the GPU is asleep.
 #[derive(Clone, Serialize, Default, Debug, PartialEq)]
@@ -121,6 +140,8 @@ pub struct Gpu {
     pub gtt_used: Option<u64>,
     pub gtt_total: Option<u64>,
     pub watts: Option<f64>,
+    /// The limit in force now, which can be below the highest the card allows.
+    pub watts_limit: Option<f64>,
     pub core_mhz: Option<f64>,
     pub mem_mhz: Option<f64>,
     pub temp: Option<f64>,
@@ -182,6 +203,7 @@ pub struct Snapshot {
     pub mem_total: u64,
     pub mem_available: u64,
     pub mem_cached: u64,
+    pub memory: MemParts,
     pub swap_total: u64,
     pub psi_cpu: Psi,
     pub psi_mem: Psi,
@@ -334,6 +356,15 @@ fn iface_kind(name: &str, devtype: &str, physical: bool, ethernet: bool) -> Opti
         _ => None,
     }
 }
+/// MemAvailable is the kernel's own estimate of free memory plus the cache it can
+/// drop. It leaves out Shmem, which is part of Cached but can only be swapped, and
+/// the cache it needs to keep, so adding up the cache fields would claim too much.
+/// The reserve it holds back can also put it below MemFree; that part is in use.
+fn mem_parts(total: u64, available: u64, free: u64) -> MemParts {
+    let available = available.min(total);
+    let free = free.min(available);
+    MemParts { used: total - available, reclaimable: available - free, free }
+}
 /// Bridge, veth and tunnel traffic also crosses the hardware, so adding it
 /// would count it twice.
 fn physical_total(ifaces: &[Iface]) -> (f64, f64) {
@@ -365,6 +396,31 @@ fn iface_details(name: &str, since: u64) -> IfaceDetails {
     }
 }
 
+/// Read bytes, write bytes and busy time (ms) of one block device.
+type BlockCount = [u64; 3];
+fn parse_block(s: &str) -> Option<BlockCount> {
+    let f: Vec<u64> = s.split_whitespace().map_while(|v| v.parse().ok()).collect();
+    Some([f.get(2)? * SECTOR, f.get(6)? * SECTOR, *f.get(9)?])
+}
+fn block_count(dir: &Path) -> Option<BlockCount> {
+    // With accounting off the counters stand still. A partition's queue is its disk's.
+    let iostats = read(dir.join("queue/iostats")).or_else(|| read(dir.join("../queue/iostats")));
+    if iostats.as_deref() == Some("0") {
+        return None;
+    }
+    parse_block(&read(dir.join("stat"))?)
+}
+/// /dev/mapper and /dev/disk names are links to the kernel's own name.
+fn block_name(device: &str, class: &Path) -> Option<String> {
+    let name = base(&fs::canonicalize(device).ok()?);
+    class.join(&name).exists().then_some(name)
+}
+/// A counter that went backwards was reset, so that interval can't be measured.
+fn activity(a: &BlockCount, b: &BlockCount, secs: f64) -> Option<Activity> {
+    let d = |i: usize| b[i].checked_sub(a[i]).map(|v| v as f64 / secs);
+    Some(Activity { read: d(0)?, write: d(1)?, util: (d(2)? / 10.0).min(100.0) })
+}
+
 #[derive(Default, Clone)]
 struct Counters {
     cpu: Vec<[u64; 8]>,
@@ -391,6 +447,7 @@ struct ProcCount {
 
 pub struct Sampler {
     prev: Option<(Instant, Counters)>,
+    prev_blocks: Option<(Instant, HashMap<String, BlockCount>)>,
     prev_procs: Option<(Instant, HashMap<u32, ProcCount>)>,
     cache: HashMap<u32, Cached>,
     users: HashMap<u32, String>,
@@ -426,6 +483,7 @@ impl Sampler {
             .unwrap_or_default();
         Self {
             prev: None,
+            prev_blocks: None,
             prev_procs: None,
             cache: HashMap::new(),
             users,
@@ -537,6 +595,7 @@ impl Sampler {
             .collect();
         let m = |k: &str| mem.get(k).copied().unwrap_or(0);
         let loadavg = read("/proc/loadavg").unwrap_or_default();
+        let memory = mem_parts(m("MemTotal"), m("MemAvailable"), m("MemFree"));
         let mut load = [0.0; 3];
         for (slot, v) in load.iter_mut().zip(loadavg.split_whitespace()) {
             *slot = v.parse().unwrap_or(0.0);
@@ -562,7 +621,7 @@ impl Sampler {
             load1: load[0],
             proc_total: count_procs(Path::new("/proc")),
             thread_total: parse_threads(&loadavg),
-            mem_used: m("MemTotal").saturating_sub(m("MemAvailable")),
+            mem_used: memory.used,
             swap_used: m("SwapTotal").saturating_sub(m("SwapFree")),
             swap_in: rate(old.swap_in, cur.swap_in),
             swap_out: rate(old.swap_out, cur.swap_out),
@@ -607,13 +666,14 @@ impl Sampler {
             mem_total: m("MemTotal"),
             mem_available: m("MemAvailable"),
             mem_cached: m("Cached") + m("Buffers") + m("SReclaimable"),
+            memory,
             swap_total: m("SwapTotal"),
             psi_cpu,
             psi_mem,
             psi_io,
             temps,
             fans,
-            mounts: mounts(),
+            mounts: self.mounts(),
             gpus,
             battery: battery(),
             ifaces,
@@ -622,6 +682,25 @@ impl Sampler {
         };
         self.prev = Some((now, cur));
         (point, snap)
+    }
+
+    fn mounts(&mut self) -> Vec<Mount> {
+        let class = Path::new("/sys/class/block");
+        let mut list = mounts(&read("/proc/self/mounts").unwrap_or_default(), class);
+        let now = Instant::now();
+        let cur: HashMap<_, _> = list
+            .iter()
+            .filter_map(|m| m.block.clone())
+            .filter_map(|b| block_count(&class.join(&b)).map(|c| (b, c)))
+            .collect();
+        if let Some((t, old)) = &self.prev_blocks {
+            let secs = now.duration_since(*t).as_secs_f64().max(0.001);
+            for m in &mut list {
+                m.activity = m.block.as_ref().and_then(|b| activity(old.get(b)?, cur.get(b)?, secs));
+            }
+        }
+        self.prev_blocks = Some((now, cur));
+        list
     }
 
     /// Whether the last process scan is recent enough to compute rates from.
@@ -768,30 +847,45 @@ fn sensors() -> (Vec<Sensor>, Vec<Sensor>) {
     (temps, fans)
 }
 
-fn mounts() -> Vec<Mount> {
-    let mut seen = std::collections::HashSet::new();
-    read("/proc/self/mounts")
-        .unwrap_or_default()
+fn mounts(table: &str, class: &Path) -> Vec<Mount> {
+    let mut blocks = HashMap::new();
+    let all: Vec<(&str, String, Option<String>)> = table
         .lines()
         .filter_map(|l| {
             let mut f = l.split(' ');
             let (device, path) = (f.next()?, f.next()?);
-            if !device.starts_with("/dev/")
-                || device.starts_with("/dev/loop")
-                || !seen.insert(device.to_string())
-            {
+            if !device.starts_with("/dev/") || device.starts_with("/dev/loop") {
                 return None;
             }
-            let path = path.replace("\\040", " ");
+            let block = blocks.entry(device).or_insert_with(|| block_name(device, class));
+            Some((device, path.replace("\\040", " "), block.clone()))
+        })
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    all.iter()
+        .filter_map(|(device, path, block)| {
+            if !seen.insert(device) {
+                return None;
+            }
             let s = nix::sys::statvfs::statvfs(path.as_str()).ok()?;
             let frag = s.fragment_size();
             // As df does: blocks reserved for root count as neither used nor free.
             let used = (s.blocks() - s.blocks_free()) * frag;
+            let mut shared: Vec<_> = all
+                .iter()
+                .filter(|(d, p, b)| p != path && (d == device || (b.is_some() && b == block)))
+                .map(|(_, p, _)| p.clone())
+                .collect();
+            shared.sort();
+            shared.dedup();
             Some(Mount {
-                path,
+                path: path.clone(),
                 device: device.to_string(),
                 total: used + s.blocks_available() * frag,
                 used,
+                block: block.clone(),
+                activity: None,
+                shared,
             })
         })
         .collect()
@@ -876,6 +970,8 @@ fn gpus(drm: &Path, temps: &[Sensor], names: &mut HashMap<String, String>) -> Ve
                 gtt_used: num(d.join("mem_info_gtt_used")),
                 gtt_total: num(d.join("mem_info_gtt_total")),
                 watts: sensor("power1_average").or_else(|| sensor("power1_input")).map(|v| v / 1e6),
+                // Integrated GPUs often have no limit to read, or report 0.
+                watts_limit: sensor("power1_cap").filter(|v| *v > 0.0).map(|v| v / 1e6),
                 core_mhz: clock("sclk"),
                 mem_mhz: clock("mclk"),
                 temp: temp("edge").or_else(|| temp("temp1")), // unlabelled on old cards
@@ -948,6 +1044,20 @@ mod tests {
         assert_eq!(count_procs(&root), None);
     }
     #[test]
+    fn memory_parts_add_up_to_the_total() {
+        let parts = |used, reclaimable, free| MemParts { used, reclaimable, free };
+        assert_eq!(mem_parts(100, 60, 25), parts(40, 35, 25));
+        // Little cache: the kernel's reserve puts available below free.
+        assert_eq!(mem_parts(100, 20, 25), parts(80, 0, 20));
+        assert_eq!(mem_parts(100, 120, 110), parts(0, 0, 100));
+        assert_eq!(mem_parts(0, 0, 0), MemParts::default());
+        for (total, available, free) in [(100, 60, 25), (100, 20, 25), (100, 120, 5), (7, 0, 9)] {
+            let p = mem_parts(total, available, free);
+            assert_eq!(p.used + p.reclaimable + p.free, total);
+            assert_eq!(p.used, total.saturating_sub(available));
+        }
+    }
+    #[test]
     fn net_dev_fields() {
         let n = parse_net_dev(
             "Inter-|   Receive                    |  Transmit
@@ -995,13 +1105,64 @@ bad: 1 2",
         assert_eq!(active["docker0"], [40, 0]);
     }
     #[test]
+    fn block_activity_is_never_a_made_up_zero() {
+        let a = parse_block("9 9 100 9 9 9 200 9 0 1000 9 0 0 0 0 0 0").unwrap();
+        assert_eq!(a, [51200, 102400, 1000]);
+        assert_eq!(parse_block("1 2 3"), None);
+        assert_eq!(parse_block(""), None);
+        let b = [a[0] + 4096, a[1], a[2] + 500];
+        let got = activity(&a, &b, 2.0);
+        assert_eq!(got, Some(Activity { read: 2048.0, write: 0.0, util: 25.0 }));
+        assert_eq!(activity(&a, &[a[0], a[1], 9000], 1.0).unwrap().util, 100.0);
+        // One counter going back is enough to distrust the rest.
+        assert_eq!(activity(&a, &[0, a[1] + 1, a[2]], 1.0), None);
+    }
+    /// Fake device links and /sys/class/block. The mount points only need to exist.
+    #[test]
+    fn mounts_are_matched_to_kernel_devices() {
+        let root = std::env::temp_dir().join(format!("vitals-block-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let class = root.join("class");
+        for (dir, iostats) in [("dm-0", "1"), ("sda", "0")] {
+            fs::create_dir_all(class.join(dir).join("queue")).unwrap();
+            fs::write(class.join(dir).join("queue/iostats"), iostats).unwrap();
+            fs::write(class.join(dir).join("stat"), "1 0 2 0 1 0 4 0 0 7 0").unwrap();
+        }
+        fs::write(root.join("dm-0"), "").unwrap();
+        fs::write(root.join("unknown"), "").unwrap();
+        std::os::unix::fs::symlink("dm-0", root.join("vg-root")).unwrap();
+        let name = |f: &str| block_name(root.join(f).to_str().unwrap(), &class);
+        let names = [name("vg-root"), name("dm-0"), name("unknown"), name("gone")];
+        let counts = [block_count(&class.join("dm-0")), block_count(&class.join("sda"))];
+        let list = mounts(
+            "tank /tank zfs rw 0 0
+/dev/vitals-gone / btrfs rw,subvol=/@ 0 0
+/dev/vitals-gone /proc btrfs rw,subvol=/@home 0 0
+/dev/vitals-gone /a\\040b btrfs rw 0 0
+/dev/vitals-other /sys ext4 rw 0 0
+/dev/loop0 /dev squashfs ro 0 0",
+            &class,
+        );
+        fs::remove_dir_all(&root).unwrap();
+
+        let dm = Some("dm-0".to_string());
+        assert_eq!(names, [dm.clone(), dm, None, None]);
+        assert_eq!(counts, [Some([1024, 2048, 7]), None]);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].path.as_str(), &list[0].block), ("/", &None));
+        assert_eq!(list[0].shared, ["/a b", "/proc"]);
+        // Two devices that can't be matched aren't the same device.
+        assert!(list[1].shared.is_empty() && list[1].activity.is_none());
+    }
+    #[test]
     fn gpu_names_match_device_and_revision() {
         let list = "# List of IDs\n\n1.0.0\n1681,\tC7,\tCard A\n1681,\tC8,\tCard B, big\n";
         assert_eq!(marketing_name(list, "0x1681", "0xc8").as_deref(), Some("Card B, big"));
         assert_eq!(marketing_name(list, "0x1681", "0x01"), None);
         assert_eq!(marketing_name(list, "", ""), None);
     }
-    /// A fake /sys with one awake GPU, one asleep and one with nothing to read.
+    /// A fake /sys with one awake GPU, one asleep, one with nothing to read and
+    /// one whose power limit is 0.
     #[test]
     fn gpu_readings_are_optional_and_skipped_while_asleep() {
         use std::os::unix::fs::symlink;
@@ -1012,7 +1173,7 @@ bad: 1 2",
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, value).unwrap();
         };
-        for (i, status) in ["active", "suspended", "unsupported"].iter().enumerate() {
+        for (i, status) in ["active", "suspended", "unsupported", "active"].iter().enumerate() {
             put(&format!("0000:0{i}:00.0/power/runtime_status"), status);
             put(&format!("drm/card{i}/dev"), "");
             symlink(root.join(format!("0000:0{i}:00.0")), root.join(format!("drm/card{i}/device")))
@@ -1023,9 +1184,13 @@ bad: 1 2",
             put(&format!("{dev}/gpu_busy_percent"), "7\n");
             put(&format!("{dev}/mem_info_vram_used"), "1024\n");
             put(&format!("{dev}/hwmon/hwmon3/power1_input"), "26382000\n");
+            put(&format!("{dev}/hwmon/hwmon3/power1_cap"), "130000000\n");
+            put(&format!("{dev}/hwmon/hwmon3/power1_cap_max"), "150000000\n");
             put(&format!("{dev}/hwmon/hwmon3/freq1_label"), "sclk\n");
             put(&format!("{dev}/hwmon/hwmon3/freq1_input"), "2200000000\n");
         }
+        put("0000:03:00.0/hwmon/hwmon4/power1_input", "9000000\n");
+        put("0000:03:00.0/hwmon/hwmon4/power1_cap", "0\n");
         let edge = |id: &str, value| Sensor {
             id: id.into(),
             chip: "amdgpu".into(),
@@ -1038,10 +1203,12 @@ bad: 1 2",
         fs::remove_dir_all(&root).unwrap();
 
         assert!(none.is_empty());
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), 4);
         let g = &found[0];
         assert_eq!((g.id.as_str(), g.busy, g.vram_used), ("0000:00:00.0", Some(7.0), Some(1024)));
         assert_eq!((g.watts, g.core_mhz, g.temp), (Some(26.382), Some(2200.0), Some(68.0)));
+        assert_eq!(g.watts_limit, Some(130.0));
+        assert_eq!((found[3].watts, found[3].watts_limit), (Some(9.0), None));
         assert_eq!((g.vram_total, g.mem_mhz, g.temp_hotspot), (None, None, None));
         for (g, asleep) in [(&found[1], true), (&found[2], false)] {
             let (id, name) = (g.id.clone(), g.name.clone());

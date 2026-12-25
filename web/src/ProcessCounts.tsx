@@ -30,6 +30,40 @@ function useCounts(procs: Proc[] | null, kernel: boolean) {
   }, [procs, kernel]);
 }
 
+const SHARE = 0.8;
+/** Below this, in percent of one thread, a few clock ticks decide the answer, so it means nothing. */
+const MIN_CPU = 5;
+/** The fewest values that add up to 80% of the total, or null when the total is too small to say. */
+function fewest(values: number[], min = 0): number | null {
+  const total = values.reduce((a, b) => a + b, 0);
+  if (total <= min) return null;
+  const goal = total * SHARE * (1 - 1e-9); // rounding must not add a process to an even spread
+  let n = 0, sum = 0;
+  for (const v of values.sort((a, b) => b - a)) {
+    if (sum >= goal) break;
+    sum += v;
+    n++;
+  }
+  return n;
+}
+
+/** Whether load comes from a few processes or many. Covers the same processes as the counts beside it. */
+function Concentration({ procs, kernel }: { procs: Proc[] | null; kernel: boolean }) {
+  const [cpu, memory] = useMemo(() => {
+    const counted = (procs ?? []).filter((p) => kernel || !isKernel(p));
+    return [fewest(counted.map((p) => p.cpu), MIN_CPU), fewest(counted.map((p) => p.rss))];
+  }, [procs, kernel]);
+  const say = (n: number | null, one: string, many: string, what: string, nothing: string) =>
+    !procs ? `– processes ${many} 80% of ${what}.` : n == null ? nothing
+      : `${n.toLocaleString()} ${n === 1 ? `process ${one}` : `processes ${many}`} 80% of ${what}.`;
+  return (
+    <p className="dim concentration" title={`The fewest processes that add up to 80% of what all processes use${kernel ? "" : ", not counting kernel threads"}. Shared memory counts towards every process using it.`}>
+      <span>{say(cpu, "accounts for", "account for", "CPU use", "Processes are using almost no CPU.")}</span>{" "}
+      <span>{say(memory, "holds", "hold", "process memory", "No process memory to compare.")}</span>
+    </p>
+  );
+}
+
 /** Counts for the whole machine; choosing a state filters the table below. */
 export function StateFilter({ procs, kernel, state, onChange }: {
   procs: Proc[] | null; kernel: boolean; state: ProcState | null; onChange: (s: ProcState | null) => void;
@@ -48,6 +82,7 @@ export function StateFilter({ procs, kernel, state, onChange }: {
           </button>
         ))}
       </div>
+      <Concentration procs={procs} kernel={kernel} />
       {state === "zombie" && <p className="dim">{ZOMBIE_HELP} Select one in the list or tree to see its parent.</p>}
     </>
   );
@@ -62,11 +97,12 @@ export function ProcessCountsPanel({ procs }: { procs: Proc[] | null }) {
   const { total, threads, states, shown, text } = useCounts(procs, showKernel());
   const rows: [string, number][] = [["Processes", total], ["Threads", threads], ...shown.map((s): [string, number] => [STATE_NAMES[s], states[s]])];
   return (
-    <section className="panel">
+    <section className="panel process-counts">
       <header><h2><Link to="processes">Process counts</Link></h2></header>
       <table>
         <tbody>{rows.map(([name, n]) => <tr key={name}><td>{name}</td><td className="n">{text(n)}</td></tr>)}</tbody>
       </table>
+      <Concentration procs={procs} kernel={showKernel()} />
     </section>
   );
 }

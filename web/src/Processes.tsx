@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Copy, X } from "lucide-react";
 import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type ProcState, StateFilter, ZOMBIE_HELP, isKernel, nothingFound, stateOf } from "./ProcessCounts";
 import { type Series, Sparkline, TimeChart } from "./charts";
@@ -84,6 +84,49 @@ function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; 
       {proc.read == null && proc.write == null
         ? <section className="panel"><header><h2>Disk</h2></header><p className="dim">Not readable for this process.</p></section>
         : <TimeChart {...chart} title="Disk" series={DISK} format={rate} floor={1e5} />}
+    </>
+  );
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch { /* Refused, or missing because the page is on plain HTTP: try the older way. */ }
+  const focused = document.activeElement as HTMLElement | null;
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.readOnly = true;
+  area.style.cssText = "position:fixed;top:0;opacity:0";
+  document.body.append(area);
+  area.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+    focused?.focus({ preventScroll: true });
+  }
+}
+
+/** The collector cuts command lines at this many characters. */
+const CMD_LIMIT = 600;
+function CopyCommand({ cmd }: { cmd: string }) {
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    if (!result) return;
+    const timer = setTimeout(() => setResult(null), 2500);
+    return () => clearTimeout(timer);
+  }, [result]);
+  const copy = async () => {
+    const ok = await copyText(cmd);
+    setResult({ ok, text: !ok ? "Could not copy" : [...cmd].length < CMD_LIMIT ? "Copied" : `Copied the first ${CMD_LIMIT} characters` });
+  };
+  return (
+    <>
+      <button className="icon" onClick={copy} aria-label="Copy command" title="Copy command">{result?.ok ? <Check /> : <Copy />}</button>
+      <span role="status" className="dim">{result?.text}</span>
     </>
   );
 }
@@ -247,7 +290,8 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
               {detail.state === "Z" && <p className="dim note">{ZOMBIE_HELP}</p>}
               <Graphs proc={detail} history={history} minutes={minutes} />
               <h3>Folder</h3><code>{detail.cwd ?? "Not readable"}</code>
-              <h3>Command</h3><code>{command(detail)}</code>
+              <div className="copy-head"><h3>Command</h3>{detail.cmd && <CopyCommand key={procId(detail)} cmd={detail.cmd} />}</div>
+              <code>{command(detail)}</code>
             </>
           ) : <p className="empty">PID {selected} is no longer running.</p>}
         </aside>

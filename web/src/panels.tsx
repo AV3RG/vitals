@@ -1,5 +1,6 @@
 import { CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
+import { MemoryBreakdown } from "./MemoryBreakdown";
 import { ProcessCountsPanel } from "./ProcessCounts";
 import { Meter, type Series, SmallCharts, TimeChart } from "./charts";
 import { type Gpu, type Iface, type Point, type Proc, type Snapshot, diagnose, ifaceRate, nameSensors } from "./data";
@@ -145,15 +146,45 @@ function Sensors({ snap }: { snap: Snapshot }) {
   );
 }
 
-function Storage({ snap, link }: { snap: Snapshot; link?: boolean }) {
+function Storage({ snap }: { snap: Snapshot }) {
   return (
     <section className="panel">
-      <header><h2>{link ? <Link to="disk">Storage</Link> : "Storage"}</h2></header>
+      <header><h2><Link to="disk">Storage</Link></h2></header>
       <div className="stack">
         {snap.mounts.map((m) => (
           <Meter key={m.path} value={(m.used / m.total) * 100} label={m.path} right={`${bytes(m.used)} of ${bytes(m.total)}`} />
         ))}
       </div>
+    </section>
+  );
+}
+
+const NO_READING = <span className="dim">–</span>;
+function Mounts({ snap }: { snap: Snapshot }) {
+  return (
+    <section className="panel table-panel">
+      <header><h2>Storage</h2></header>
+      <div className="table-wrap">
+        <table className="mounts">
+          <thead><tr><th>Mounted at</th><th>Device</th><th>Space</th><th className="n">Read</th><th className="n">Write</th><th className="n">Busy</th></tr></thead>
+          <tbody>
+            {snap.mounts.map((m) => (
+              <tr key={m.device}>
+                <td>
+                  {m.path}
+                  {m.shared.length > 0 && <div className="dim" title={m.shared.join("\n")}>Activity shared with {m.shared.slice(0, 3).join(", ")}{m.shared.length > 3 && ` and ${m.shared.length - 3} more`}</div>}
+                </td>
+                <td>{m.device.replace("/dev/", "")} {m.block && !m.device.endsWith(`/${m.block}`) && <span className="dim">{m.block}</span>}</td>
+                <td><Meter value={(m.used / m.total) * 100} label={`${bytes(m.used)} used`} right={`of ${bytes(m.total)}`} /></td>
+                <td className="n">{m.activity ? rate(m.activity.read) : NO_READING}</td>
+                <td className="n">{m.activity ? rate(m.activity.write) : NO_READING}</td>
+                <td className="n">{m.activity ? pct(m.activity.util) : NO_READING}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <footer>Read, write and busy are for the whole device, whichever mount caused them. A dash means the device can't be measured.</footer>
     </section>
   );
 }
@@ -300,7 +331,7 @@ const GPU_CHARTS = [
   { key: "watts", title: "Power", format: watts, floor: 10, hint: "As the driver reports it. For integrated graphics this can cover the whole processor." },
   { key: "temp", title: "Temperature", format: temp, max: 100 },
 ] as const;
-const both = (used: number | null, total: number | null) => used != null && total != null && `${bytes(used)} of ${bytes(total)}`;
+const both = (used: number | null, total: number | null, format = bytes) => used != null && total != null && `${format(used)} of ${format(total)}`;
 const maybe = (v: number | null, format: (v: number) => string) => v != null && format(v);
 
 function GpuDetail({ gpu, points, minutes }: Pick<ViewProps, "points" | "minutes"> & { gpu: Gpu }) {
@@ -318,7 +349,7 @@ function GpuDetail({ gpu, points, minutes }: Pick<ViewProps, "points" | "minutes
         ["Load", maybe(gpu.busy, pct)],
         ["Video memory", both(gpu.vram_used, gpu.vram_total)],
         ["Shared memory", both(gpu.gtt_used, gpu.gtt_total)],
-        ["Power", maybe(gpu.watts, watts)],
+        ["Power", both(gpu.watts, gpu.watts_limit, watts) || maybe(gpu.watts, watts)],
         ["Core clock", maybe(gpu.core_mhz, mhz)],
         ["Memory clock", maybe(gpu.mem_mhz, mhz)],
         ["Temperature", maybe(gpu.temp, temp)],
@@ -345,6 +376,7 @@ export const PANELS: Record<string, Panel> = {
   stats: { name: "Key numbers", w: 12, h: 5, minW: 3, minH: 5, render: (v) => <Stats {...v} /> },
   cpu: chart("CPU", (v) => <TimeChart {...chartOf(v)} to="cpu" title="CPU" series={CPU} format={pct} max={100} hint="Share of total capacity" />),
   memory: chart("Memory", (v) => <TimeChart {...chartOf(v)} to="memory" title="Memory" series={MEMORY} format={bytes} unit={memBase()} hint="In use, not counting cache" />),
+  "memory-breakdown": { name: "Memory breakdown", w: 4, h: 18, minW: 2, minH: 5, render: (v) => <MemoryBreakdown snap={v.snap} link /> },
   stalled: chart("Time stalled", (v) => <TimeChart {...chartOf(v)} {...STALLED} series={PRESSURE} />),
   disk: chart("Disk throughput", (v) => <TimeChart {...chartOf(v)} to="disk" title="Disk throughput" series={DISK} format={rate} floor={1e6} />),
   swap: chart("Swap throughput", (v) => <TimeChart {...chartOf(v)} to="memory" title="Swap throughput" series={SWAP} format={rate} floor={1e6} />),
@@ -361,7 +393,7 @@ export const PANELS: Record<string, Panel> = {
   threads: { name: "Usage by thread", w: 12, h: 26, minW: 4, minH: 8, render: (v) => <Threads {...v} /> },
   "sensor-charts": { name: "Temperature by sensor", w: 12, h: 21, minW: 4, minH: 9, has: (s) => s.temps.length > 0, render: (v) => <SensorCharts {...v} /> },
   sensors: { name: "Temperature sensors", w: 4, h: 14, minW: 2, minH: 5, has: (s) => s.temps.length > 0, render: (v) => <Sensors snap={v.snap} /> },
-  storage: { name: "Storage", w: 4, h: 14, minW: 2, minH: 5, render: (v) => <Storage snap={v.snap} link /> },
+  storage: { name: "Storage", w: 4, h: 14, minW: 2, minH: 5, render: (v) => <Storage snap={v.snap} /> },
   power: { name: "Graphics and battery", w: 4, h: 14, minW: 2, minH: 5, render: (v) => <GraphicsAndBattery snap={v.snap} /> },
   interfaces: { name: "Network interfaces", w: 4, h: 14, minW: 2, minH: 5, render: (v) => <Interfaces snap={v.snap} /> },
   system: {
@@ -390,6 +422,7 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
       return (
         <>
           <Facts items={[["Installed", bytes(snap.mem_total)], ["In use", bytes(now.mem_used)], ["Available", bytes(snap.mem_available)], ["Cache", bytes(snap.mem_cached)], ["Swap", `${bytes(now.swap_used)} of ${bytes(snap.swap_total)}`]]} />
+          <MemoryBreakdown snap={snap} />
           <div className="panels three">
             <TimeChart {...chart} title="In use" series={MEMORY} format={bytes} unit={memBase()} />
             <TimeChart {...chart} title="Swap throughput" series={SWAP} format={rate} floor={1e6} />
@@ -405,7 +438,7 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
             <TimeChart {...chart} title="Response time" series={LATENCY} format={ms} floor={5} hint="Average time per request, including queueing" />
             <TimeChart {...chart} {...STALLED} series={DISK_STALL} />
           </div>
-          <Storage snap={snap} />
+          <Mounts snap={snap} />
         </>
       );
     case "network":
