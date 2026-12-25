@@ -11,6 +11,7 @@ export type SortKey = "name" | "count" | ValueColumn;
 interface Row {
   key: string; name: string; count: number; depth: number; pid?: number; cmd: string;
   cpu: number; rss: number; swap: number; read: number | null; write: number | null; threads: number;
+  gpu: number | null; vram: number | null;
   user: string | null; nice: number | null; age: number | null;
   /** History ids of the processes in this row. */
   members: string[];
@@ -21,15 +22,16 @@ const STATES: Record<string, string> = {
 const VIEWS = [["none", "List"], ["tree", "Tree"], ["app", "By app"], ["folder", "By folder"]] as const;
 const plus = (a: number | null, b: number | null) => (a == null ? b : b == null ? a : a + b);
 const none = <span className="dim">–</span>;
-const io = (v: number | null) => (v == null ? <span className="dim" title="Needs root to read">n/a</span> : v ? rate(v) : none);
+const io = (v: number | null, format = rate) => (v == null ? <span className="dim" title="Needs root to read">n/a</span> : v ? format(v) : none);
 const CELLS: Record<ValueColumn, (r: Row) => ReactNode> = {
   cpu: (r) => procCpu(r.cpu), rss: (r) => bytes(r.rss), swap: (r) => (r.swap ? bytes(r.swap) : none),
-  read: (r) => io(r.read), write: (r) => io(r.write), threads: (r) => r.threads,
+  read: (r) => io(r.read), write: (r) => io(r.write), gpu: (r) => io(r.gpu, pct), vram: (r) => io(r.vram, bytes), threads: (r) => r.threads,
   user: (r) => r.user ?? none, nice: (r) => r.nice ?? none, age: (r) => (r.age == null ? none : duration(r.age)),
 };
 
 const command = (p: Proc) => p.cmd || (isKernel(p) ? "[kernel thread]" : p.state === "Z" ? "[ended, waiting for its parent to clear it]" : "[no command]");
-const single = (p: Proc, depth = 0): Row => ({ ...p, key: String(p.pid), cmd: command(p), count: 1, depth, members: [procId(p)] });
+const gpuSum = (p: Proc, k: "busy" | "vram") => p.gpus && p.gpus.reduce((sum, g) => sum + (g[k] ?? 0), 0);
+const single = (p: Proc, depth = 0): Row => ({ ...p, gpu: gpuSum(p, "busy"), vram: gpuSum(p, "vram"), key: String(p.pid), cmd: command(p), count: 1, depth, members: [procId(p)] });
 
 function grouped(procs: Proc[], keyOf: (p: Proc) => string): Row[] {
   const map = new Map<string, Row>();
@@ -43,6 +45,7 @@ function grouped(procs: Proc[], keyOf: (p: Proc) => string): Row[] {
     r.members.push(procId(p));
     r.cpu += p.cpu; r.rss += p.rss; r.swap += p.swap; r.threads += p.threads;
     r.read = plus(r.read, p.read); r.write = plus(r.write, p.write);
+    r.gpu = plus(r.gpu, gpuSum(p, "busy")); r.vram = plus(r.vram, gpuSum(p, "vram"));
   }
   return [...map.values()];
 }
@@ -284,6 +287,7 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
                   ["PID", detail.pid], ["Parent", parent ? <button className="link" onClick={() => setSelected(parent.pid)}>{parent.name} <span className="pid">{parent.pid}</span></button> : detail.ppid || "None"], ["User", detail.user],
                   ["State", STATES[detail.state] ?? detail.state], ["CPU", procCpu(detail.cpu)],
                   ["Memory", bytes(detail.rss)], ["Swap", bytes(detail.swap)], ["Threads", detail.threads],
+                  ["GPU", io(gpuSum(detail, "busy"), pct)], ["Video memory", io(gpuSum(detail, "vram"), bytes)],
                   ["Niceness", detail.nice], ["Running for", duration(detail.age)],
                 ] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
               </dl>
