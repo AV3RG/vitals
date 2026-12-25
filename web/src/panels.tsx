@@ -1,5 +1,6 @@
 import { CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
+import { MemoryBreakdown } from "./MemoryBreakdown";
 import { ProcessCountsPanel } from "./ProcessCounts";
 import { Meter, type Series, SmallCharts, TimeChart } from "./charts";
 import { type Gpu, type Iface, type Point, type Proc, type Snapshot, diagnose, ifaceRate, nameSensors } from "./data";
@@ -342,6 +343,7 @@ export const PANELS: Record<string, Panel> = {
   stats: { name: "Key numbers", w: 12, h: 5, minW: 3, minH: 5, render: (v) => <Stats {...v} /> },
   cpu: chart("CPU", (v) => <TimeChart {...chartOf(v)} to="cpu" title="CPU" series={CPU} format={pct} max={100} hint="Share of total capacity" />),
   memory: chart("Memory", (v) => <TimeChart {...chartOf(v)} to="memory" title="Memory" series={MEMORY} format={bytes} unit={memBase()} hint="In use, not counting cache" />),
+  "memory-breakdown": { name: "Memory breakdown", w: 4, h: 18, minW: 2, minH: 5, render: (v) => <MemoryBreakdown snap={v.snap} link /> },
   stalled: chart("Time stalled", (v) => <TimeChart {...chartOf(v)} {...STALLED} series={PRESSURE} />),
   disk: chart("Disk throughput", (v) => <TimeChart {...chartOf(v)} to="disk" title="Disk throughput" series={DISK} format={rate} floor={1e6} />),
   swap: chart("Swap throughput", (v) => <TimeChart {...chartOf(v)} to="memory" title="Swap throughput" series={SWAP} format={rate} floor={1e6} />),
@@ -386,6 +388,7 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
       return (
         <>
           <Facts items={[["Installed", bytes(snap.mem_total)], ["In use", bytes(now.mem_used)], ["Available", bytes(snap.mem_available)], ["Cache", bytes(snap.mem_cached)], ["Swap", `${bytes(now.swap_used)} of ${bytes(snap.swap_total)}`]]} />
+          <MemoryBreakdown snap={snap} />
           <div className="panels three">
             <TimeChart {...chart} title="In use" series={MEMORY} format={bytes} unit={memBase()} />
             <TimeChart {...chart} title="Swap throughput" series={SWAP} format={rate} floor={1e6} />
