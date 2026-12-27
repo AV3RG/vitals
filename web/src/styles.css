@@ -145,6 +145,14 @@ h2 a { color: inherit; }
 .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .tip { position: absolute; z-index: 1; top: 4px; padding: 6px 9px; border-radius: 3px; background: var(--raised); border: 1px solid var(--line); box-shadow: var(--pop); pointer-events: none; color: var(--muted); white-space: nowrap; }
 .tip b { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
+/* A counting number: the true value and the one before hold the space, unseen, while the count runs on top. */
+span.num { display: inline-grid; position: relative; font-variant-numeric: tabular-nums; white-space: nowrap; }
+span.num > span { display: inline; }
+span.num > :last-child { position: absolute; left: 0; top: 0; }
+.small .num > :last-child { left: auto; right: 0; }
+.num.moving > :first-child { opacity: 0; }
+.num.moving::after { content: attr(data-from); visibility: hidden; }
+span.num > :first-child, .num::after { grid-area: 1 / 1; }
 .scroll { position: absolute; inset: 0; overflow: auto; }
 
 .meter > div:first-child { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; }

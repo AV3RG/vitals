@@ -117,7 +117,7 @@ const TOTALS = "Total read and written count disk use since the process started,
 const NOTE = "Graphs start when this page opens.";
 function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; minutes: number }) {
   const points = useMemo(() => history.of(procId(proc), minutes), [proc, history, minutes]);
-  const chart = { points, minutes };
+  const chart = { points, minutes, exact: true, subject: procId(proc) }; // so they agree with the figures above
   return (
     <>
       <p className="dim graph-note">{NOTE}</p>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Home } from "./Home";
+import { steady } from "./Live";
 import { Processes, type SortKey } from "./Processes";
 import { Settings } from "./Settings";
 import { CopyReadings } from "./copy";
@@ -21,7 +22,7 @@ export function App() {
   configure(prefs, snap?.cores.length ?? 1);
 
   useEffect(() => { if (page) setEditing(false); }, [page]);
-  const cpu = points.at(-1)?.cpu;
+  const cpu = steady(points, (p) => p.cpu);
   useEffect(() => { document.title = cpu == null ? "Vitals" : `${Math.round(cpu)}% CPU – Vitals`; }, [cpu]);
 
   const view = snap && points.length ? { snap, points, procs, minutes: prefs.range } : null;
@@ -53,7 +54,7 @@ export function App() {
           : !page ? <Home key={String(editing)} {...view} prefs={prefs} set={set} editing={editing} setEditing={setEditing} />
           : (
             <>
-              <Detail {...view} page={page} prefs={prefs} set={set} />
+              <Detail key={page} {...view} page={page} prefs={prefs} set={set} />
               {sort && <Processes key={page} procs={procs} history={history} prefs={prefs} set={set} by={sort} counts={page === "processes"} />}
             </>
           )}

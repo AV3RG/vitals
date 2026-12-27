@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type PointerEvent, type ReactNode, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Live, steady } from "./Live";
 import type { Point } from "./data";
 import { clock, fillMode } from "./prefs";
 import { Link, type Page } from "./router";
@@ -23,6 +24,10 @@ interface ChartProps<P> {
   /** Fixed top of the axis; otherwise it fits the data, but never below `floor`. */
   max?: number;
   floor?: number;
+  /** Never smooth the current values. */
+  exact?: boolean;
+  /** What is being measured, if that can change: values don't count from one to another. */
+  subject?: string;
   /** 1024 for memory, so ticks land on round GiB. */
   unit?: number;
 }
@@ -75,7 +80,7 @@ function linePath<P extends Timed>(points: P[], get: Series<P>["get"], x: (t: nu
 }
 
 export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartProps<P>) {
-  const { title, hint, note, to, points, minutes, series, format, floor = 1, unit = 1000 } = props;
+  const { title, hint, note, to, points, minutes, series, format, exact, subject, floor = 1, unit = 1000 } = props;
   const [ref, { width, H }] = useSize();
   const [hoverT, setHoverT] = useState<number | null>(null);
   const [table, setTable] = useState(false);
@@ -182,7 +187,7 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
         {series.map((s) => (
           <li key={s.label}>
             <i style={{ background: `var(--series-${s.slot})` }} />
-            {s.label} <b>{latest && s.get(latest) != null ? format(s.get(latest)!) : s.none ?? "–"}</b>
+            {s.label} <b><Live key={subject} value={exact ? latest && s.get(latest) : steady(visible, s.get)} format={format} none={s.none} /></b>
           </li>
         ))}
       </ul>
@@ -239,8 +244,7 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
   const y = (v: number) => 100 - ((Math.min(max, Math.max(min, v)) - min) / (max - min)) * 100;
   const hover = hoverT == null ? null
     : visible.reduce<Point | null>((best, p) => (!best || Math.abs(p.t - hoverT) < Math.abs(best.t - hoverT) ? p : best), null);
-  const shown = hover ?? visible.at(-1);
-  const show = (v: number | undefined) => (v == null ? "–" : format(v));
+  const show = (v: number | null | undefined) => (v == null ? "–" : format(v));
   const move = (e: PointerEvent<SVGSVGElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
     setHoverT(start + ((e.clientX - box.left) / box.width) * (end - start));
@@ -255,15 +259,16 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
         {items.map(({ key, name, note, get }) => {
           const d = linePath(plotted, get, x, y, gap);
           const whole = plotted.length > 1 && get(plotted[0]) != null && get(plotted[plotted.length - 1]) != null && !d.slice(1).includes("M");
+          const now = hover ? get(hover) : steady(visible, get);
           const values = range ? visible.map(get).filter((v) => v != null) : [];
           return (
             <li key={key}>
               <div>
                 <span>{name}</span>
                 {note && !hover && <span className="dim">{note}</span>}
-                <b>{shown && show(get(shown))}</b>
+                <b>{hover ? show(now) : <Live value={now} format={format} />}</b>
               </div>
-              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`${name}, now ${shown && show(get(shown))}`}
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`${name}, now ${show(now)}`}
                 onPointerMove={move} onPointerLeave={() => setHoverT(null)}>
                 <line className="grid" x1={0} x2={100} y1={50} y2={50} />
                 {whole && fillMode() !== "never" && <path d={`${d}L100 100L${x(plotted[0].t)} 100Z`} className="area" />}
