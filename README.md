@@ -24,6 +24,7 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
   ```sh
   curl -sf http://127.0.0.1:40300/api/now | jq '.point.cpu, .snap.mem_available'
   ```
+  The copy button beside the hostname copies the reading on screen in this shape.
 - `/` is the whole machine on one page; `/cpu`, `/memory`, `/disk`, `/network`,
   `/temperature`, `/gpu` and `/processes` go deeper.
 - The main screen is a grid: **Edit layout** moves, resizes, adds and removes

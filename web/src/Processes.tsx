@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Check, Copy, X } from "lucide-react";
 import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type ProcState, StateFilter, ZOMBIE_HELP, isKernel, nothingFound, stateOf } from "./ProcessCounts";
 import { type Series, Sparkline, TimeChart } from "./charts";
+import { copyText } from "./copy";
 import type { Proc } from "./data";
 import { GROUPS, type Grouping, type ProcHistory, type ProcPoint, procId } from "./history";
 import { COLUMN_NAMES, type Column, type Prefs, type SetPrefs, bytes, cpuShare, duration, memBase, pct, procCpu, rate } from "./prefs";
@@ -89,28 +90,6 @@ function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; 
         : <TimeChart {...chart} title="Disk" series={DISK} format={rate} floor={1e5} />}
     </>
   );
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch { /* Refused, or missing because the page is on plain HTTP: try the older way. */ }
-  const focused = document.activeElement as HTMLElement | null;
-  const area = document.createElement("textarea");
-  area.value = text;
-  area.readOnly = true;
-  area.style.cssText = "position:fixed;top:0;opacity:0";
-  document.body.append(area);
-  area.select();
-  try {
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  } finally {
-    area.remove();
-    focused?.focus({ preventScroll: true });
-  }
 }
 
 /** The collector cuts command lines at this many characters. */
