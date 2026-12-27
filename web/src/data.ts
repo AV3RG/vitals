@@ -80,7 +80,7 @@ export function useLive(paused: boolean, every: number) {
     let source: EventSource | null = null;
     let closed = false;
     let lastSeen = Date.now();
-    let waiting: Point[] = [];
+    let waiting: Point[] = [], past: Point[] = [];
     let drawn = 0, drawnProcs = 0;
     const due = (last: number) => Date.now() - last >= every * 1000 - 300;
 
@@ -103,7 +103,7 @@ export function useLive(paused: boolean, every: number) {
       source.onopen = () => {
         fetch("/api/history")
           .then((r) => r.json())
-          .then((h: Point[]) => { if (!closed && h.length) add(h); })
+          .then((h: Point[]) => { if (!closed) { past = h; drawn = 0; } })
           .catch(() => {}); // live samples still arrive without it
       };
       source.addEventListener("tick", (e) => {
@@ -113,6 +113,10 @@ export function useLive(paused: boolean, every: number) {
         setStatus("live");
         if (!due(drawn)) return;
         drawn = Date.now();
+        // History waits for a tick, so the last of `points` is the same reading as `snap`.
+        past = past.filter((p) => p.t <= m.point.t);
+        if (past.length) add(past);
+        past = [];
         add(waiting);
         waiting = [];
         setSnap(m.snap);
