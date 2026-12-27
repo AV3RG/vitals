@@ -82,7 +82,7 @@ export function Settings({ prefs, set }: { prefs: Prefs; set: SetPrefs }) {
       </section>
       <section className="panel">
         <h2>Updates and units</h2>
-        {choice("refresh", "Update the screen every", [[1, "1 s"], [2, "2 s"], [5, "5 s"], [10, "10 s"]], "Slower is lighter on the browser. Measurements are still taken every second.")}
+        {choice("refresh", "Update the screen every", [[0.25, "250 ms"], [0.5, "500 ms"], [1, "1 s"], [2, "2 s"], [5, "5 s"], [10, "10 s"]], "Below 1 s, CPU, memory, disk and network are measured that often, which uses more CPU. The rest is still measured every second, and processes about every two.")}
         {choice("tempUnit", "Temperature", [["c", "°C"], ["f", "°F"]])}
         {choice("memUnit", "Memory and storage", [["binary", "GiB"], ["decimal", "GB"]])}
         {choice("netUnit", "Network speed", [["bytes", "Bytes"], ["bits", "Bits"]])}
