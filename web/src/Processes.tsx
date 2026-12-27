@@ -3,7 +3,7 @@ import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState
 import { type ProcState, StateFilter, ZOMBIE_HELP, isKernel, nothingFound, stateOf } from "./ProcessCounts";
 import { type Series, Sparkline, TimeChart } from "./charts";
 import type { Proc } from "./data";
-import { GROUPS, type Grouping, type ProcHistory, type ProcPoint, procId } from "./history";
+import { GROUPS, type Grouping, PROC_MINUTES, type ProcHistory, type ProcPoint, procId } from "./history";
 import { COLUMN_NAMES, type Column, type Prefs, type SetPrefs, bytes, cpuShare, duration, memBase, pct, procCpu, rate } from "./prefs";
 
 type ValueColumn = Exclude<Column, "command" | "history">;
@@ -231,6 +231,7 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
             ))}
           </div>
         </details>
+        {prefs.range > PROC_MINUTES && prefs.procColumns.includes("history") && <span className="dim">CPU history of processes covers {PROC_MINUTES} minutes.</span>}
         {!full && prefs.procColumns.includes("history") && <span className="dim">CPU history starts when this page opens.</span>}
       </div>
       <section className="panel table-panel">

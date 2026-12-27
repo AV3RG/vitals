@@ -29,6 +29,8 @@ interface ChartProps<P> {
 
 const TOP = 8, BOTTOM = 20, LEFT = 66, RIGHT = 4;
 const GAP_MS = 5000;
+/** Process scans can be 5 s apart. */
+const SCAN_GAP_MS = 12_500;
 
 function niceMax(v: number, unit: number) {
   const scale = unit ** Math.max(0, Math.floor(Math.log(Math.max(v, 1)) / Math.log(unit)));
@@ -200,7 +202,7 @@ export const Sparkline = memo(function Sparkline({ read, minutes, floor, label }
     const end = points[points.length - 1].t, start = end - minutes * 60_000;
     const peak = Math.max(0, ...points.map((p) => p.v ?? 0));
     const x = (t: number) => ((t - start) / (end - start)) * 100;
-    const d = linePath(points, (p) => p.v, x, (v) => 100 - (v / Math.max(floor, peak)) * 100, GAP_MS);
+    const d = linePath(points, (p) => p.v, x, (v) => 100 - (v / Math.max(floor, peak)) * 100, SCAN_GAP_MS);
     const first = points.find((p) => p.v != null);
     const area = first && fillMode() !== "never" && !d.slice(1).includes("M") ? `${d}L100 100L${x(first.t)} 100Z` : null;
     return { d, area, text: label(points[points.length - 1].v ?? 0, peak) };

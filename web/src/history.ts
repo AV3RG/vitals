@@ -1,7 +1,9 @@
 import type { Proc } from "./data";
 
-export const KEEP_MS = 15 * 60_000;
-/** A process sample arrives about every 2 s, so this is a little over 15 minutes. */
+/** Stays 15 minutes when the server keeps more: this costs memory for every process. */
+export const PROC_MINUTES = 15;
+const KEEP_MS = PROC_MINUTES * 60_000;
+/** A process sample arrives every 2 s or slower, so this is a little over 15 minutes. */
 const SLOTS = 480;
 
 export interface ProcPoint { t: number; cpu: number | null; rss: number | null; read: number | null; write: number | null }
@@ -84,6 +86,7 @@ export class ProcHistory {
 
   /** The chosen range, or less while there isn't that much yet, so new graphs aren't mostly blank. */
   span(range: number) {
+    range = Math.min(range, PROC_MINUTES);
     const minutes = (this.end() - this.times[Math.max(0, this.taken - SLOTS) % SLOTS]) / 60_000;
     return { minutes: Math.min(range, Math.max(1, Math.ceil(minutes))), full: minutes >= range };
   }

@@ -1,6 +1,6 @@
 import { type ReactNode, useRef, useState } from "react";
-import { DEFAULT_LAYOUT } from "./layout";
-import { COLUMN_NAMES, type Column, DEFAULTS, type Prefs, type SetPrefs, clean } from "./prefs";
+import { COLUMN_NAMES, type Column, type Prefs, type SetPrefs, clean, defaultPrefs, ranges } from "./prefs";
+import { type Change, type Server, saveServer } from "./server";
 
 const THEMES: [string, string][] = [
   ["system", "Match system"], ["light", "Light"], ["dark", "Dark"], ["black", "Black"], ["nord", "Nord"],
@@ -12,7 +12,44 @@ function Row({ label, help, children }: { label: string; help?: string; children
   return <div className="setting"><div><b>{label}</b>{help && <p>{help}</p>}</div><div className="control">{children}</div></div>;
 }
 
-export function Settings({ prefs, set }: { prefs: Prefs; set: SetPrefs }) {
+function ServerSettings({ server, prefs }: { server: Server; prefs: Prefs }) {
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+  const save = async (change: Change) => {
+    setSaving(true);
+    setMessage("Saving…");
+    setMessage(await saveServer(change) ?? "Saved.");
+    setSaving(false);
+  };
+  const off = saving || !server.editable;
+  const choice = (k: "history_minutes" | "process_seconds", label: string, options: number[], unit: string, help: string) => (
+    <Row label={label} help={server.flags[k] ? `${help} Set by --${k.replace("_", "-")} when the server started, so it can't be changed here.` : help}>
+      <div className="segmented" role="group" aria-label={label}>
+        {options.map((v) => <button key={v} disabled={off || server.flags[k]} aria-pressed={server[k] === v} onClick={() => void save({ [k]: v })}>{v} {unit}</button>)}
+      </div>
+    </Row>
+  );
+  const own = Object.fromEntries(Object.entries(prefs).filter(([k]) => server.default_keys.includes(k)));
+  const some = Object.keys(server.defaults).length > 0;
+  return (
+    <section className="panel">
+      <h2>Server</h2>
+      <p className="dim server-note">
+        Applies to everyone who opens this dashboard, right away. Saved in the server's config file.
+        {!server.editable && <><br /><b>Read only: page editing is off on this server.</b></>}
+      </p>
+      {choice("history_minutes", "History kept", [15, 30, 60], "min", "In memory, for the whole machine. Graphs of single processes cover 15 minutes at most.")}
+      {choice("process_seconds", "Scan processes every", [2, 3, 5], "s", "Slower is lighter on the CPU. Only while someone is watching.")}
+      <Row label="Default settings" help={`For browsers where nothing has been changed yet, including the layout. ${some ? "Set on this server." : "Now the built-in ones."}`}>
+        <button className="btn" disabled={off} onClick={() => void save({ defaults: own })}>Use mine</button>
+        <button className="btn" disabled={off || !some} onClick={() => void save({ defaults: {} })}>Use built-in</button>
+      </Row>
+      <p role="status" className="dim">{message}</p>
+    </section>
+  );
+}
+
+export function Settings({ prefs, set, server }: { prefs: Prefs; set: SetPrefs; server: Server | null }) {
   const file = useRef<HTMLInputElement>(null);
   const [message, setMessage] = useState("");
 
@@ -74,7 +111,7 @@ export function Settings({ prefs, set }: { prefs: Prefs; set: SetPrefs }) {
       </section>
       <section className="panel">
         <h2>Charts</h2>
-        {choice("range", "Time range", [[1, "1 min"], [5, "5 min"], [15, "15 min"]], "Also in the top bar.")}
+        {choice("range", "Time range", ranges(server?.history_minutes ?? 15).map((m) => [m, `${m} min`]), "Also in the top bar.")}
         {choice("lines", "Line thickness", [["thin", "Thin"], ["normal", "Normal"], ["bold", "Bold"]])}
         {choice("fill", "Fill under lines", [["auto", "Single lines"], ["always", "Always"], ["never", "Never"]])}
         {choice("chartHeight", "Chart height", [["small", "Small"], ["medium", "Medium"], ["large", "Large"]], "On the detail pages. Main screen charts follow their panel size.")}
@@ -113,7 +150,7 @@ export function Settings({ prefs, set }: { prefs: Prefs; set: SetPrefs }) {
       <section className="panel">
         <h2>Layout and backup</h2>
         <Row label="Main screen layout" help="Puts every panel back where it started.">
-          <button className="btn" onClick={() => { set({ layout: DEFAULT_LAYOUT }); setMessage("Layout reset."); }}>Reset layout</button>
+          <button className="btn" onClick={() => { set({ layout: defaultPrefs().layout }); setMessage("Layout reset."); }}>Reset layout</button>
         </Row>
         <Row label="Settings file" help="Settings are saved in this browser. Use a file to move them to another.">
           <button className="btn" onClick={save}>Export</button>
@@ -121,10 +158,11 @@ export function Settings({ prefs, set }: { prefs: Prefs; set: SetPrefs }) {
           <input ref={file} type="file" accept="application/json" hidden onChange={(e) => { void load(e.target.files?.[0]); e.target.value = ""; }} />
         </Row>
         <Row label="Everything" help="Keeps your layout.">
-          <button className="btn" onClick={() => { set({ ...DEFAULTS, layout: prefs.layout }); setMessage("Settings reset."); }}>Reset all settings</button>
+          <button className="btn" onClick={() => { set({ ...defaultPrefs(), layout: prefs.layout }); setMessage("Settings reset."); }}>Reset all settings</button>
         </Row>
         <p role="status" className="dim">{message}</p>
       </section>
+      {server && <ServerSettings server={server} prefs={prefs} />}
     </div>
   );
 }

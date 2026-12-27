@@ -1,3 +1,4 @@
+mod config;
 mod gpu_use;
 mod sample;
 
@@ -20,16 +21,32 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
-const HISTORY: usize = 15 * 60;
 const TICK: Duration = Duration::from_secs(1);
 // Ten missed ticks: room for a slow read or a resume from suspend, not for a hang.
 const STALE: Duration = Duration::from_secs(10);
+// EX_CONFIG. vitals.service doesn't restart on it: the file won't fix itself.
+const BAD_CONFIG: i32 = 78;
 const HELP: &str = "vitals - live system dashboard
 
   --listen ADDR       address to bind (default 127.0.0.1:40300)
   --allow-host NAME   extra hostname browsers may use to reach it (repeatable)
+  --config PATH       config file (default $XDG_CONFIG_HOME/vitals/config.toml,
+                      or ~/.config/vitals/config.toml); it need not exist
+  --history-minutes N how much history to keep: 15 (default), 30 or 60
+  --process-seconds N seconds between process scans: 2 (default), 3 or 5
+  --page-editing on|off
+                      whether the Settings page may change the config file
 
-There is no login. Keep it on localhost or behind something that has one.";
+Flags override the config file. Edits made to the file by hand apply after a
+restart; what the Settings page saves applies at once.
+
+There is no login. Keep it on localhost or behind something that has one.
+
+Anyone who can open the page, including other users of this machine, can also
+change how much history is kept, how often processes are scanned and the default
+settings, unless page editing is off. It is on by default only when listening on
+a loopback address with no extra hostnames. The address, the hostnames and page
+editing itself can never be changed from the page.";
 
 #[derive(rust_embed::Embed)]
 #[folder = "web/dist"]
@@ -42,6 +59,7 @@ struct App {
     sampled: RwLock<Option<Instant>>,
     latest: RwLock<Option<(Point, Snapshot)>>,
     hosts: Vec<String>,
+    config: config::Config,
 }
 
 fn tick_json(point: &Point, snap: &Snapshot) -> String {
@@ -67,13 +85,11 @@ fn collect(app: Arc<App>) {
         *app.latest.write().unwrap() = Some((point.clone(), snap));
         {
             let mut h = app.history.write().unwrap();
-            if h.len() == HISTORY {
-                h.pop_front();
-            }
+            app.config.trim(&mut h);
             h.push_back(point);
         }
         // Scanning every process is the costly part, so only do it for viewers.
-        if watched && (n.is_multiple_of(2) || !s.procs_primed()) {
+        if watched && (n.is_multiple_of(app.config.process_ticks()) || !s.procs_primed()) {
             if !s.procs_primed() {
                 s.procs();
                 std::thread::sleep(Duration::from_millis(300));
@@ -182,6 +198,18 @@ async fn guard(State(app): State<Arc<App>>, req: Request, next: Next) -> Respons
     res
 }
 
+fn router(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/api/history", get(history))
+        .route("/api/now", get(now))
+        .route("/api/stream", get(stream))
+        .route("/api/config", get(config::show).patch(config::save))
+        .fallback(get(asset))
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
 fn die(msg: String) -> ! {
     eprintln!("vitals: {msg}");
     std::process::exit(2)
@@ -189,27 +217,50 @@ fn die(msg: String) -> ! {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() {
-    let mut listen = "127.0.0.1:40300".to_string();
+    let mut flags = config::Flags::default();
     let mut hosts: Vec<String> = ["localhost", "127.0.0.1", "[::1]"].map(String::from).into();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| die(format!("{a} needs a value")));
         match a.as_str() {
-            "--listen" => listen = value(),
-            "--allow-host" => hosts.push(value()),
+            "--listen" => flags.listen = Some(value()),
+            "--allow-host" => flags.allow_hosts.push(value()),
+            "--config" => flags.config = Some(value().into()),
+            "--history-minutes" => {
+                let n = config::number(&a, &value(), config::HISTORY_MINUTES);
+                flags.history_minutes = Some(n.unwrap_or_else(|e| die(e)));
+            }
+            "--process-seconds" => {
+                let n = config::number(&a, &value(), config::PROCESS_SECONDS);
+                flags.process_seconds = Some(n.unwrap_or_else(|e| die(e)));
+            }
+            "--page-editing" => match value().as_str() {
+                "on" => flags.page_editing = Some(true),
+                "off" => flags.page_editing = Some(false),
+                _ => die(format!("{a} must be on or off")),
+            },
             "-h" | "--help" => return println!("{HELP}"),
             _ => die(format!("unknown option {a}")),
         }
     }
+    let (config, listen, extra) = config::Config::load(flags).unwrap_or_else(|e| {
+        eprintln!("vitals: {e}");
+        std::process::exit(BAD_CONFIG)
+    });
+    let listen = listen.unwrap_or_else(|| "127.0.0.1:40300".into());
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .unwrap_or_else(|e| die(format!("cannot listen on {listen}: {e}")));
+    let loopback = listener.local_addr().is_ok_and(|a| a.ip().to_canonical().is_loopback());
+    config.allow_editing(loopback, !extra.is_empty());
+    hosts.extend(extra);
     let app = Arc::new(App {
         tx: broadcast::channel(8).0,
-        history: RwLock::new(VecDeque::with_capacity(HISTORY)),
+        history: RwLock::default(),
         sampled: RwLock::new(None),
         latest: RwLock::new(None),
         hosts,
+        config,
     });
     let worker = app.clone();
     std::thread::spawn(move || {
@@ -217,16 +268,8 @@ async fn main() {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| collect(worker)));
         std::process::exit(1);
     });
-    let router = Router::new()
-        .route("/healthz", get(healthz))
-        .route("/api/history", get(history))
-        .route("/api/now", get(now))
-        .route("/api/stream", get(stream))
-        .fallback(get(asset))
-        .layer(middleware::from_fn_with_state(app.clone(), guard))
-        .with_state(app);
     println!("vitals listening on http://{listen}");
-    if let Err(e) = axum::serve(listener, router).await {
+    if let Err(e) = axum::serve(listener, router(app)).await {
         die(e.to_string());
     }
 }
@@ -265,6 +308,7 @@ mod tests {
             sampled: RwLock::default(),
             latest: RwLock::default(),
             hosts: vec![],
+            config: Default::default(),
         });
         let res = now(State(app.clone())).await;
         assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);

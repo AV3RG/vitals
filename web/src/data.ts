@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { KEEP_MS, ProcHistory } from "./history";
+import { ProcHistory } from "./history";
 import { type Prefs, bytes, pct, temp } from "./prefs";
+import { serverChanged } from "./server";
 
 export interface Point {
   t: number;
@@ -61,8 +62,8 @@ export interface Proc {
 }
 export type Status = "connecting" | "live" | "lost" | "paused";
 
-/** `every` is seconds between screen updates; samples in between are kept, not lost. */
-export function useLive(paused: boolean, every: number) {
+/** `every` is seconds between screen updates; samples in between are kept, not lost. `keep` is minutes of history. */
+export function useLive(paused: boolean, every: number, keep: number) {
   const [points, setPoints] = useState<Point[]>([]);
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [procs, setProcs] = useState<Proc[] | null>(null);
@@ -89,7 +90,7 @@ export function useLive(paused: boolean, every: number) {
         // History overlaps what we have after a reconnect; keep one copy.
         const all = first > last ? [...old, ...incoming]
           : [...new Map([...old, ...incoming].map((p) => [p.t, p])).values()].sort((a, b) => a.t - b.t);
-        const cut = all[all.length - 1].t - KEEP_MS;
+        const cut = all[all.length - 1].t - keep * 60_000;
         return all[0].t < cut ? all.filter((p) => p.t >= cut) : all;
       });
 
@@ -99,11 +100,13 @@ export function useLive(paused: boolean, every: number) {
       lastSeen = Date.now();
       source = new EventSource("/api/stream");
       source.onopen = () => {
+        serverChanged(); // it may have restarted
         fetch("/api/history")
           .then((r) => r.json())
           .then((h: Point[]) => { if (!closed && h.length) add(h); })
           .catch(() => {}); // live samples still arrive without it
       };
+      source.addEventListener("config", serverChanged);
       source.addEventListener("tick", (e) => {
         const m = JSON.parse(e.data) as { point: Point; snap: Snapshot };
         lastSeen = Date.now();
@@ -142,7 +145,7 @@ export function useLive(paused: boolean, every: number) {
       document.removeEventListener("visibilitychange", visibility);
       close();
     };
-  }, [paused, every, history]);
+  }, [paused, every, keep, history]); // connecting again also fetches a longer history
 
   return { points, snap, procs, history, status };
 }
