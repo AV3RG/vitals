@@ -391,3 +391,9 @@ async fn only_the_page_itself_can_save() {
     let (code, text) = request("GET", host, "", "").await;
     assert!(code == 200 && !text.contains(dir.0.to_str().unwrap()) && !text.contains(".toml"));
 }
+
+#[test]
+fn column_names_may_have_underscores() {
+    assert_eq!(check_pref("procColumns", &json!(["cpu", "read_total"])), Ok(()));
+    assert!(check_pref("procColumns", &json!(["cpu", "Read total"])).is_err());
+}

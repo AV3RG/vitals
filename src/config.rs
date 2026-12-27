@@ -88,7 +88,7 @@ fn list<T: ToString>(of: &[T]) -> String {
 fn is_id(v: &Value) -> bool {
     v.as_str().is_some_and(|s| {
         (1..=32).contains(&s.len())
-            && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
     })
 }
 fn unique<'a>(ids: impl Iterator<Item = &'a Value>) -> bool {
