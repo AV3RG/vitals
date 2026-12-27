@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { KEEP_MS, ProcHistory } from "./history";
 import { type Prefs, bytes, pct, temp } from "./prefs";
 
@@ -61,9 +61,35 @@ export interface Proc {
 }
 export type Status = "connecting" | "live" | "lost" | "paused";
 
-/** `every` is seconds between screen updates; samples in between are kept, not lost. */
-export function useLive(paused: boolean, every: number) {
-  const [points, setPoints] = useState<Point[]>([]);
+/** Sub-second points are kept this long; older ones give way to whole seconds. */
+const FINE_MS = 60_000;
+interface Kept { seconds: Point[]; fine: Point[] }
+/** Adds points in time order, one per moment, and drops those older than `keep`. */
+function extend(old: Point[], incoming: Point[], keep: number) {
+  if (!incoming.length) return old;
+  // History overlaps what we have after a reconnect; keep one copy.
+  const all = incoming[0].t > (old.at(-1)?.t ?? 0) ? [...old, ...incoming]
+    : [...new Map([...old, ...incoming].map((p) => [p.t, p])).values()].sort((a, b) => a.t - b.t);
+  const cut = all[all.length - 1].t - keep;
+  return all[0].t < cut ? all.filter((p) => p.t >= cut) : all;
+}
+/** Whole seconds, except that sub-second points replace the ones they cover in the last `recent` ms. */
+function combine({ seconds, fine }: Kept, recent: number) {
+  const end = Math.max(seconds.at(-1)?.t ?? 0, fine.at(-1)?.t ?? 0);
+  const shown = fine.filter((p) => p.t > end - recent);
+  if (!shown.length) return seconds;
+  const covered = (t: number) => t >= shown[0].t && shown.some((p) => p.t > t - 1000 && p.t <= t);
+  return [...seconds.filter((p) => !covered(p.t)), ...shown].sort((a, b) => a.t - b.t);
+}
+
+/**
+ * `every` is seconds between screen updates; samples in between are kept, not lost.
+ * Below 1, the backend is asked to measure that often. Longer ranges than a minute
+ * have no room to show that, so they only get the newest sub-second points.
+ */
+export function useLive(paused: boolean, every: number, range: number) {
+  const [kept, setKept] = useState<Kept>({ seconds: [], fine: [] });
+  const points = useMemo(() => combine(kept, range > 1 ? 1000 : FINE_MS), [kept, range]);
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [procs, setProcs] = useState<Proc[] | null>(null);
   const [status, setStatus] = useState<Status>("connecting");
@@ -78,43 +104,37 @@ export function useLive(paused: boolean, every: number) {
     let source: EventSource | null = null;
     let closed = false;
     let lastSeen = Date.now();
-    let waiting: Point[] = [];
+    let waiting: Kept = { seconds: [], fine: [] };
     let drawn = 0, drawnProcs = 0;
-    const due = (last: number) => Date.now() - last >= every * 1000 - 300;
+    const due = (last: number) => Date.now() - last >= every * 1000 - Math.min(300, every * 300);
 
-    const add = (incoming: Point[]) =>
-      setPoints((old) => {
-        const last = old.at(-1)?.t ?? 0;
-        const first = incoming[0]?.t ?? 0;
-        // History overlaps what we have after a reconnect; keep one copy.
-        const all = first > last ? [...old, ...incoming]
-          : [...new Map([...old, ...incoming].map((p) => [p.t, p])).values()].sort((a, b) => a.t - b.t);
-        const cut = all[all.length - 1].t - KEEP_MS;
-        return all[0].t < cut ? all.filter((p) => p.t >= cut) : all;
-      });
+    const add = ({ seconds, fine }: Kept) =>
+      setKept((old) => ({ seconds: extend(old.seconds, seconds, KEEP_MS), fine: extend(old.fine, fine, FINE_MS) }));
 
     const open = () => {
       if (source || closed) return;
       setStatus((s) => (s === "live" ? s : "connecting"));
       lastSeen = Date.now();
-      source = new EventSource("/api/stream");
+      source = new EventSource(every < 1 ? `/api/stream?every=${Math.max(0, Math.round(every * 1000))}` : "/api/stream");
       source.onopen = () => {
         fetch("/api/history")
           .then((r) => r.json())
-          .then((h: Point[]) => { if (!closed && h.length) add(h); })
+          .then((h: Point[]) => { if (!closed && h.length) add({ seconds: h, fine: [] }); })
           .catch(() => {}); // live samples still arrive without it
       };
       source.addEventListener("tick", (e) => {
         const m = JSON.parse(e.data) as { point: Point; snap: Snapshot };
         lastSeen = Date.now();
-        waiting.push(m.point);
+        (every < 1 ? waiting.fine : waiting.seconds).push(m.point);
         setStatus("live");
         if (!due(drawn)) return;
         drawn = Date.now();
         add(waiting);
-        waiting = [];
+        waiting = { seconds: [], fine: [] };
         setSnap(m.snap);
       });
+      // Only sent when ticks come faster: the average of each whole second.
+      source.addEventListener("second", (e) => waiting.seconds.push(JSON.parse(e.data) as Point));
       source.addEventListener("procs", (e) => {
         const list = JSON.parse(e.data) as Proc[];
         history.record(list, Date.now());
@@ -173,8 +193,11 @@ export interface Finding { level: Level; title: string; detail: string }
 /** Plain-language reading of the numbers, worst first. */
 export function diagnose(s: Snapshot, points: Point[], limits: Prefs): Finding[] {
   const out: Finding[] = [];
-  const recent = points.slice(-60);
-  const mean = (f: (p: Point) => number) => recent.reduce((a, p) => a + f(p), 0) / (recent.length || 1);
+  const recent = points.filter((p) => p.t > points[points.length - 1].t - 60_000);
+  // Points can be closer than a second, so each counts for the time it covers.
+  const covers = recent.map((p, i) => (i ? Math.min(1000, p.t - recent[i - 1].t) : 1000));
+  const covered = covers.reduce((a, ms) => a + ms, 0);
+  const mean = (f: (p: Point) => number) => recent.reduce((a, p, i) => a + f(p) * covers[i], 0) / (covered || 1);
   const add = (level: Level, title: string, detail: string) => out.push({ level, title, detail });
 
   if (s.psi_mem.some60 > limits.alertMemory)
@@ -187,7 +210,7 @@ export function diagnose(s: Snapshot, points: Point[], limits: Prefs): Finding[]
   if (hot >= limits.alertTemp)
     add(hot >= Math.max(92, limits.alertTemp + 5) ? "critical" : "warning", "CPU is running hot", `Averaging ${temp(hot)} over the last minute.`);
   const busy = mean((p) => p.cpu);
-  if (recent.length >= 30 && busy > 90)
+  if (covered > 29_500 && busy > 90)
     add("warning", "CPU is maxed out", `Averaging ${pct(busy)} busy over the last minute, with a load of ${s.load[0]} on ${s.cores.length} threads.`);
   for (const m of s.mounts) {
     const p = (m.used / m.total) * 100;

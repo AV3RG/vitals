@@ -16,7 +16,7 @@ export function App() {
   const [paused, setPaused] = useState(false);
   const [editing, setEditing] = useState(false);
   const page = usePage();
-  const { points, snap, procs, history, status } = useLive(paused, prefs.refresh);
+  const { points, snap, procs, history, status } = useLive(paused, prefs.refresh, prefs.range);
   configure(prefs, snap?.cores.length ?? 1);
 
   useEffect(() => { if (page) setEditing(false); }, [page]);

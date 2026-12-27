@@ -49,11 +49,19 @@ function useSize() {
   return [ref, size] as const;
 }
 
-/** At most `n` evenly spaced points, always keeping the newest. */
-function thin<P>(points: P[], n: number) {
-  const step = Math.ceil(points.length / n);
-  return step <= 1 ? points : points.filter((_, i) => (points.length - 1 - i) % step === 0);
+/** A little over 5 minutes of seconds, so that range is drawn whole. */
+const PLOTTED = 320;
+/**
+ * About `n` points for a range, always keeping the newest. Points can be unevenly
+ * spaced, so this keeps the last of each time slot. Slots don't move with the
+ * range, or the line would change shape on every update.
+ */
+function thin<P extends Timed>(points: P[], minutes: number, n: number) {
+  if (points.length <= n) return points;
+  const slot = (p: P) => Math.floor((p.t * n) / (minutes * 60_000));
+  return points.filter((p, i) => i === points.length - 1 || slot(p) !== slot(points[i + 1]));
 }
+const gapFor = (minutes: number, n: number) => Math.max(GAP_MS, ((minutes * 60_000) / n) * 2.5);
 
 function linePath<P extends Timed>(points: P[], get: Series<P>["get"], x: (t: number) => number, y: (v: number) => number, gap: number) {
   let d = "", last = -Infinity;
@@ -75,12 +83,12 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
   const end = points.at(-1)?.t ?? 0;
   const start = end - minutes * 60_000;
   const visible = points.filter((p) => p.t >= start);
-  const plotted = thin(visible, 300);
+  const plotted = thin(visible, minutes, PLOTTED);
   const peak = Math.max(floor, ...visible.flatMap((p) => series.map((s) => s.get(p) ?? 0)));
   const max = props.max ?? niceMax(peak, unit);
   const x = (t: number) => LEFT + ((t - start) / (end - start || 1)) * (width - LEFT - RIGHT);
   const y = (v: number) => TOP + (1 - Math.min(v, max) / max) * (H - TOP - BOTTOM);
-  const gap = Math.max(GAP_MS, ((plotted[1]?.t ?? 0) - (plotted[0]?.t ?? 0)) * 2.5);
+  const gap = gapFor(minutes, PLOTTED);
 
   const nearest = (t: number) =>
     visible.reduce<P | null>((best, p) => (!best || Math.abs(p.t - t) < Math.abs(best.t - t) ? p : best), null);
@@ -112,7 +120,7 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
             <table>
               <thead><tr><th>Time</th>{series.map((s) => <th key={s.label} className="n">{s.label}</th>)}</tr></thead>
               <tbody>
-                {thin(visible, 60).reverse().map((p) => (
+                {thin(visible, minutes, 60).reverse().map((p) => (
                   <tr key={p.t}>
                     <td>{clock(p.t)}</td>
                     {series.map((s) => <td key={s.label} className="n">{s.get(p) == null ? "–" : format(s.get(p)!)}</td>)}
@@ -225,8 +233,8 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
   const end = points.at(-1)?.t ?? 0;
   const start = end - minutes * 60_000;
   const visible = points.filter((p) => p.t >= start);
-  const plotted = thin(visible, 150);
-  const gap = Math.max(GAP_MS, ((plotted[1]?.t ?? 0) - (plotted[0]?.t ?? 0)) * 2.5);
+  const plotted = thin(visible, minutes, 150);
+  const gap = gapFor(minutes, 150);
   const x = (t: number) => ((t - start) / (end - start || 1)) * 100;
   const y = (v: number) => 100 - ((Math.min(max, Math.max(min, v)) - min) / (max - min)) * 100;
   const hover = hoverT == null ? null
