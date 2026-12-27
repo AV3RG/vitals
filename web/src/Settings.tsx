@@ -1,6 +1,6 @@
 import { type ReactNode, useRef, useState } from "react";
 import { DEFAULT_LAYOUT } from "./layout";
-import { COLUMN_NAMES, type Column, DEFAULTS, type Prefs, type SetPrefs, clean } from "./prefs";
+import { COLUMN_NAMES, type Column, DEFAULTS, type Prefs, SMOOTHING, type SetPrefs, clean } from "./prefs";
 
 const THEMES: [string, string][] = [
   ["system", "Match system"], ["light", "Light"], ["dark", "Dark"], ["black", "Black"], ["nord", "Nord"],
@@ -23,7 +23,7 @@ export function Settings({ prefs, set }: { prefs: Prefs; set: SetPrefs }) {
       </div>
     </Row>
   );
-  const toggle = (k: "gridlines" | "procKernel" | "alerts", label: string, help?: string) => (
+  const toggle = (k: "animate" | "gridlines" | "procKernel" | "alerts", label: string, help?: string) => (
     <Row label={label} help={help}>
       <input type="checkbox" role="switch" aria-label={label} checked={prefs[k]} onChange={(e) => set({ [k]: e.target.checked })} />
     </Row>
@@ -83,6 +83,8 @@ export function Settings({ prefs, set }: { prefs: Prefs; set: SetPrefs }) {
       <section className="panel">
         <h2>Updates and units</h2>
         {choice("refresh", "Update the screen every", [[1, "1 s"], [2, "2 s"], [5, "5 s"], [10, "10 s"]], "Slower is lighter on the browser. Measurements are still taken every second.")}
+        {choice("smoothing", "Smooth numbers over", SMOOTHING.map((s) => [s, s ? `${s} s` : "Off"]), "Steadies current CPU, GPU, disk, network, temperature and fan readings in the key numbers and beside graphs. Longer is calmer but slower to react. Graph lines, tables, warnings, memory in use, load, stalled time, counts and process details stay exact.")}
+        {toggle("animate", "Animate numbers", "The large key numbers and the current values beside graphs count to each new value. Off while your system asks for reduced motion.")}
         {choice("tempUnit", "Temperature", [["c", "°C"], ["f", "°F"]])}
         {choice("memUnit", "Memory and storage", [["binary", "GiB"], ["decimal", "GB"]])}
         {choice("netUnit", "Network speed", [["bytes", "Bytes"], ["bits", "Bits"]])}

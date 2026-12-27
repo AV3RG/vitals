@@ -10,7 +10,7 @@ export type Column = keyof typeof COLUMN_NAMES;
 
 export interface Prefs {
   theme: string; accent: string; density: string; font: string; size: number;
-  range: number; refresh: number;
+  range: number; refresh: number; smoothing: number; animate: boolean;
   lines: string; fill: string; gridlines: boolean; chartHeight: string;
   tempUnit: string; memUnit: string; netUnit: string; clock: string; cpuScale: string;
   netVirtual: boolean;
@@ -20,7 +20,7 @@ export interface Prefs {
 }
 export const DEFAULTS: Prefs = {
   theme: "system", accent: "blue", density: "comfortable", font: "plex", size: 13,
-  range: 5, refresh: 1,
+  range: 5, refresh: 1, smoothing: 0, animate: false,
   lines: "normal", fill: "auto", gridlines: true, chartHeight: "medium",
   tempUnit: "c", memUnit: "binary", netUnit: "bytes", clock: "auto", cpuScale: "thread",
   netVirtual: false,
@@ -29,6 +29,8 @@ export const DEFAULTS: Prefs = {
   layout: DEFAULT_LAYOUT,
 };
 
+/** Time constants in seconds; 0 is off. */
+export const SMOOTHING = [0, 1, 2, 4];
 const LIGHT = ["light", "solarized-light"];
 
 /** Keeps only known keys of the right type, so an old or edited save can't break the page. */
@@ -44,6 +46,7 @@ export function clean(saved: unknown): Prefs {
   const p = out as unknown as Prefs;
   p.size = Math.min(18, Math.max(11, p.size));
   p.theme = p.theme === "midnight" ? "black" : p.theme;
+  if (!SMOOTHING.includes(p.smoothing)) p.smoothing = 0;
   p.procColumns = p.procColumns.filter((c) => Object.hasOwn(COLUMN_NAMES, c));
   p.layout = p.layout.filter((i) => i && typeof i.i === "string" && [i.x, i.y, i.w, i.h].every(Number.isFinite));
   return p;
@@ -85,6 +88,8 @@ export function configure(prefs: Prefs, cpuThreads: number) {
   threads = cpuThreads || 1;
 }
 export const fillMode = () => active.fill;
+export const smoothing = () => active.smoothing;
+export const animated = () => active.animate;
 export const showKernel = () => active.procKernel;
 export const memBase = () => (active.memUnit === "decimal" ? 1000 : 1024);
 
