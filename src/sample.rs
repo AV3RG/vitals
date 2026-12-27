@@ -237,6 +237,10 @@ pub struct Proc {
     /// None when the kernel won't let us read another user's I/O counters.
     pub read: Option<f64>,
     pub write: Option<f64>,
+    /// Bytes since the process started, also None when not readable. The kernel adds
+    /// a child's counts to its parent's once the parent has waited for it.
+    pub read_total: Option<u64>,
+    pub write_total: Option<u64>,
     /// Awake GPUs it uses. None when the kernel won't let us look.
     pub gpus: Option<Vec<GpuUse>>,
     pub age: f64,
@@ -811,6 +815,8 @@ impl Sampler {
                 nice: st.nice,
                 read: rate(|c| c.read),
                 write: rate(|c| c.write),
+                read_total: count.read,
+                write_total: count.write,
                 gpus,
                 age: (uptime - st.start as f64 / self.hz).max(0.0),
                 start: st.start,
@@ -1057,6 +1063,20 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(found, Some(3));
         assert_eq!(count_procs(&root), None);
+    }
+    #[test]
+    fn disk_totals_are_known_from_the_first_scan() {
+        let written = || {
+            let io = read("/proc/self/io").unwrap();
+            io.lines().find_map(|l| l.strip_prefix("write_bytes:")).unwrap().trim().parse::<u64>().unwrap()
+        };
+        let before = written();
+        let procs = Sampler::new().procs();
+        let me = procs.iter().find(|p| p.pid == std::process::id()).unwrap();
+        // Other tests write files meanwhile, so the count can move.
+        assert!((before..=written()).contains(&me.write_total.unwrap()));
+        assert!(procs.iter().all(|p| p.read.is_none() == p.read_total.is_none()));
+        assert!(procs.iter().all(|p| p.write.is_none() == p.write_total.is_none()));
     }
     #[test]
     fn memory_parts_add_up_to_the_total() {

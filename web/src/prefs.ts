@@ -3,6 +3,7 @@ import { DEFAULT_LAYOUT, type Item } from "./layout";
 
 export const COLUMN_NAMES = {
   cpu: "CPU", history: "History", rss: "Memory", swap: "Swap", read: "Disk read", write: "Disk write",
+  read_total: "Total read", write_total: "Total written",
   gpu: "GPU", vram: "Video memory",
   threads: "Threads", user: "User", nice: "Niceness", age: "Running for", command: "Command",
 } as const;

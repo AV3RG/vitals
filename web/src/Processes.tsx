@@ -11,6 +11,7 @@ export type SortKey = "name" | "count" | ValueColumn;
 interface Row {
   key: string; name: string; count: number; depth: number; pid?: number; cmd: string;
   cpu: number; rss: number; swap: number; read: number | null; write: number | null; threads: number;
+  read_total: number | null; write_total: number | null;
   gpu: number | null; vram: number | null;
   user: string | null; nice: number | null; age: number | null;
   /** History ids of the processes in this row. */
@@ -25,7 +26,8 @@ const none = <span className="dim">–</span>;
 const io = (v: number | null, format = rate) => (v == null ? <span className="dim" title="Needs root to read">n/a</span> : v ? format(v) : none);
 const CELLS: Record<ValueColumn, (r: Row) => ReactNode> = {
   cpu: (r) => procCpu(r.cpu), rss: (r) => bytes(r.rss), swap: (r) => (r.swap ? bytes(r.swap) : none),
-  read: (r) => io(r.read), write: (r) => io(r.write), gpu: (r) => io(r.gpu, pct), vram: (r) => io(r.vram, bytes), threads: (r) => r.threads,
+  read: (r) => io(r.read), write: (r) => io(r.write),
+  read_total: (r) => io(r.read_total, bytes), write_total: (r) => io(r.write_total, bytes), gpu: (r) => io(r.gpu, pct), vram: (r) => io(r.vram, bytes), threads: (r) => r.threads,
   user: (r) => r.user ?? none, nice: (r) => r.nice ?? none, age: (r) => (r.age == null ? none : duration(r.age)),
 };
 
@@ -45,6 +47,7 @@ function grouped(procs: Proc[], keyOf: (p: Proc) => string): Row[] {
     r.members.push(procId(p));
     r.cpu += p.cpu; r.rss += p.rss; r.swap += p.swap; r.threads += p.threads;
     r.read = plus(r.read, p.read); r.write = plus(r.write, p.write);
+    r.read_total = plus(r.read_total, p.read_total); r.write_total = plus(r.write_total, p.write_total);
     r.gpu = plus(r.gpu, gpuSum(p, "busy")); r.vram = plus(r.vram, gpuSum(p, "vram"));
   }
   return [...map.values()];
@@ -75,6 +78,9 @@ const DISK: Series<ProcPoint>[] = [
   { label: "Read", slot: 1, get: (p) => p.read },
   { label: "Write", slot: 2, get: (p) => p.write },
 ];
+/** Follows how Linux keeps these counters: see /proc/PID/io in proc.rst, and wait_task_zombie(). */
+const TOTALS = "Total read and written count disk use since the process started, plus child processes that ended and were cleared by it. "
+  + "Written can include data deleted before it reached the disk.";
 const NOTE = "Graphs start when this page opens.";
 function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; minutes: number }) {
   const points = useMemo(() => history.of(procId(proc), minutes), [proc, history, minutes]);
@@ -270,6 +276,8 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
             Showing {Math.min(limit, rows.length)} of {rows.length}. 100% CPU is {prefs.cpuScale === "machine" ? "the whole CPU" : "one full thread"}.
             Shared memory counts towards every process using it.
             {columns.includes("history") && " The top of a history graph is one full thread, or the peak if higher."}
+            {(columns.includes("read_total") || columns.includes("write_total"))
+              && ` ${TOTALS}${summed ? " Each row adds up only processes running now, so its total can fall when one exits." : ""}`}
           </span>
           {rows.length > limit && <button className="btn" onClick={() => setExtra(extra + 100)}>Show more</button>}
         </footer>
@@ -287,10 +295,12 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
                   ["PID", detail.pid], ["Parent", parent ? <button className="link" onClick={() => setSelected(parent.pid)}>{parent.name} <span className="pid">{parent.pid}</span></button> : detail.ppid || "None"], ["User", detail.user],
                   ["State", STATES[detail.state] ?? detail.state], ["CPU", procCpu(detail.cpu)],
                   ["Memory", bytes(detail.rss)], ["Swap", bytes(detail.swap)], ["Threads", detail.threads],
+                  ["Total read", io(detail.read_total, bytes)], ["Total written", io(detail.write_total, bytes)],
                   ["GPU", io(gpuSum(detail, "busy"), pct)], ["Video memory", io(gpuSum(detail, "vram"), bytes)],
                   ["Niceness", detail.nice], ["Running for", duration(detail.age)],
                 ] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
               </dl>
+              {(detail.read_total != null || detail.write_total != null) && <p className="dim note">{TOTALS}</p>}
               {detail.state === "Z" && <p className="dim note">{ZOMBIE_HELP}</p>}
               <Graphs proc={detail} history={history} minutes={minutes} />
               <h3>Folder</h3><code>{detail.cwd ?? "Not readable"}</code>
