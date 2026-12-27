@@ -56,6 +56,8 @@ export interface Proc {
   pid: number; ppid: number; name: string; cmd: string; cwd: string | null; user: string;
   state: string; cpu: number; rss: number; swap: number; threads: number; nice: number;
   read: number | null; write: number | null; age: number; start: number;
+  /** Bytes since the process started; null means not readable. */
+  read_total: number | null; write_total: number | null;
   /** Awake GPUs it uses; null means not readable. */
   gpus: { id: string; busy: number | null; vram: number | null }[] | null;
 }
