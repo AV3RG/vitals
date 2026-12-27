@@ -14,6 +14,12 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
 - `src/sample.rs` reads the system; `src/main.rs` serves it.
 - `GET /api/history` returns the last 15 minutes; `GET /api/stream` is live
   server-sent events (`tick` every second, `procs` about every two).
+- `GET /api/stream?every=250` sends a `tick` every 250 ms, and `every=500` every
+  500 ms; other values get the nearest of 250, 500 and 1000 that isn't faster.
+  CPU, memory, disk and network are measured that often, and the rest stays at
+  once a second. A `second` event carries each whole-second point, as in the
+  history. The kernel counts CPU time in steps of 10 ms, so at 250 ms the use of
+  one thread moves in steps of about 4%.
 - `GET /healthz` is for uptime monitors: 200 `ok`, or 503 with a reason when
   there is no sample yet or the last is over 10 seconds old. A monitor that uses
   another hostname needs `--allow-host NAME`.
@@ -24,10 +30,13 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
   ```sh
   curl -sf http://127.0.0.1:40300/api/now | jq '.point.cpu, .snap.mem_available'
   ```
+  The copy button beside the hostname copies the reading on screen in this shape.
 - `/` is the whole machine on one page; `/cpu`, `/memory`, `/disk`, `/network`,
   `/temperature`, `/gpu` and `/processes` go deeper.
 - The main screen is a grid: **Edit layout** moves, resizes, adds and removes
-  panels. Layout and settings are kept per browser and can be exported.
+  panels. **Choose disks** on `/disk` hides disks from the storage lists, by where
+  they are mounted; new ones appear by default. Layout and settings are kept per
+  browser and can be exported.
 - History is in memory and restarts empty. Processes are only scanned while
   someone has the page open, but how many there are is recorded all the time.
   Per-process graphs are collected in the browser, so they start when the page

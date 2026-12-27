@@ -3,6 +3,7 @@ import { Home } from "./Home";
 import { steady } from "./Live";
 import { Processes, type SortKey } from "./Processes";
 import { Settings } from "./Settings";
+import { CopyReadings } from "./copy";
 import { type Status, useLive } from "./data";
 import { Detail } from "./panels";
 import { configure, usePrefs } from "./prefs";
@@ -17,7 +18,7 @@ export function App() {
   const [paused, setPaused] = useState(false);
   const [editing, setEditing] = useState(false);
   const page = usePage();
-  const { points, snap, procs, history, status } = useLive(paused, prefs.refresh);
+  const { points, snap, procs, history, status } = useLive(paused, prefs.refresh, prefs.range);
   configure(prefs, snap?.cores.length ?? 1);
 
   useEffect(() => { if (page) setEditing(false); }, [page]);
@@ -29,9 +30,12 @@ export function App() {
   return (
     <>
       <header className="topbar">
-        <h1>
-          {page ? <><Link to="">{snap?.host ?? "Vitals"}</Link> <span className="dim">/</span> {PAGES[page]}</> : snap?.host ?? "Vitals"}
-        </h1>
+        <div className="title">
+          <h1>
+            {page ? <><Link to="">{snap?.host ?? "Vitals"}</Link> <span className="dim">/</span> {PAGES[page]}</> : snap?.host ?? "Vitals"}
+          </h1>
+          {view && page !== "settings" && <CopyReadings point={view.points[view.points.length - 1]} snap={view.snap} />}
+        </div>
         <div className="actions">
           <span className={`status ${status}`} role="status"><i />{STATUS[status]}</span>
           {page !== "settings" && (
