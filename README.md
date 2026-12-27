@@ -27,7 +27,9 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
 - `/` is the whole machine on one page; `/cpu`, `/memory`, `/disk`, `/network`,
   `/temperature`, `/gpu` and `/processes` go deeper.
 - The main screen is a grid: **Edit layout** moves, resizes, adds and removes
-  panels. Layout and settings are kept per browser and can be exported.
+  panels. **Choose disks** on `/disk` hides disks from the storage lists, by where
+  they are mounted; new ones appear by default. Layout and settings are kept per
+  browser and can be exported.
 - History is in memory and restarts empty. Processes are only scanned while
   someone has the page open, but how many there are is recorded all the time.
   Per-process graphs are collected in the browser, so they start when the page

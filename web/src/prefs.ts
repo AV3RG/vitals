@@ -14,8 +14,10 @@ export interface Prefs {
   lines: string; fill: string; gridlines: boolean; chartHeight: string;
   tempUnit: string; memUnit: string; netUnit: string; clock: string; cpuScale: string;
   netVirtual: boolean;
+  /** Hidden rather than shown, so a new disk appears. Paths, because names like sdb1 can move to another disk after a reboot. */
+  hiddenMounts: string[];
   procGroup: string; procRows: number; procKernel: boolean; procColumns: Column[];
-  alerts: boolean; alertTemp: number; alertDisk: number; alertMemory: number; alertStorage: number;
+  alerts: boolean; alertTemp: number; alertDisk: number; alertMemory: number; alertStorage: number; alertHidden: boolean;
   layout: Item[];
 }
 export const DEFAULTS: Prefs = {
@@ -24,8 +26,9 @@ export const DEFAULTS: Prefs = {
   lines: "normal", fill: "auto", gridlines: true, chartHeight: "medium",
   tempUnit: "c", memUnit: "binary", netUnit: "bytes", clock: "auto", cpuScale: "thread",
   netVirtual: false,
+  hiddenMounts: [],
   procGroup: "none", procRows: 100, procKernel: true, procColumns: ["cpu", "history", "rss", "swap", "read", "write", "command"],
-  alerts: true, alertTemp: 80, alertDisk: 25, alertMemory: 10, alertStorage: 90,
+  alerts: true, alertTemp: 80, alertDisk: 25, alertMemory: 10, alertStorage: 90, alertHidden: true,
   layout: DEFAULT_LAYOUT,
 };
 
@@ -45,6 +48,7 @@ export function clean(saved: unknown): Prefs {
   p.size = Math.min(18, Math.max(11, p.size));
   p.theme = p.theme === "midnight" ? "black" : p.theme;
   p.procColumns = p.procColumns.filter((c) => Object.hasOwn(COLUMN_NAMES, c));
+  p.hiddenMounts = [...new Set(p.hiddenMounts.filter((m) => typeof m === "string" && m.startsWith("/")))];
   p.layout = p.layout.filter((i) => i && typeof i.i === "string" && [i.x, i.y, i.w, i.h].every(Number.isFinite));
   return p;
 }
@@ -86,6 +90,7 @@ export function configure(prefs: Prefs, cpuThreads: number) {
 }
 export const fillMode = () => active.fill;
 export const showKernel = () => active.procKernel;
+export const isHidden = (mount: { path: string }) => active.hiddenMounts.includes(mount.path);
 export const memBase = () => (active.memUnit === "decimal" ? 1000 : 1024);
 
 const scaled = (v: number, step: number, units: string[]) => {

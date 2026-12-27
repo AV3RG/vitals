@@ -191,7 +191,10 @@ export function diagnose(s: Snapshot, points: Point[], limits: Prefs): Finding[]
     add("warning", "CPU is maxed out", `Averaging ${pct(busy)} busy over the last minute, with a load of ${s.load[0]} on ${s.cores.length} threads.`);
   for (const m of s.mounts) {
     const p = (m.used / m.total) * 100;
-    if (p > limits.alertStorage) add(p > 96 ? "critical" : "warning", `${m.path} is almost full`, `${bytes(m.total - m.used)} left of ${bytes(m.total)}.`);
+    const hidden = limits.hiddenMounts.includes(m.path);
+    if (p > limits.alertStorage && (!hidden || limits.alertHidden))
+      add(p > 96 ? "critical" : "warning", `${m.path} is almost full`,
+        `${bytes(m.total - m.used)} left of ${bytes(m.total)}.${hidden ? " This disk is hidden. Warnings for hidden disks can be turned off on the disk page." : ""}`);
   }
   if (s.battery?.status === "Discharging" && s.battery.percent < 20)
     add(s.battery.percent < 8 ? "critical" : "warning", "Battery is low", `${s.battery.percent}% left.`);
