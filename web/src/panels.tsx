@@ -1,10 +1,11 @@
 import { CircleAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
+import { DiskMenu } from "./DiskMenu";
 import { MemoryBreakdown } from "./MemoryBreakdown";
 import { ProcessCountsPanel, isKernel } from "./ProcessCounts";
 import { Meter, type Series, SmallCharts, TimeChart } from "./charts";
 import { type Gpu, type Iface, type Point, type Proc, type Snapshot, diagnose, ifaceRate, nameSensors } from "./data";
-import { type Prefs, type SetPrefs, bytes, count, duration, memBase, mhz, ms, netRate, pct, procCpu, rate, rpm, showKernel, temp, watts } from "./prefs";
+import { type Prefs, type SetPrefs, bytes, count, duration, isHidden, memBase, mhz, ms, netRate, pct, procCpu, rate, rpm, showKernel, temp, watts } from "./prefs";
 import { Link, type Page } from "./router";
 
 export interface ViewProps { snap: Snapshot; points: Point[]; procs: Proc[] | null; minutes: number }
@@ -147,11 +148,14 @@ function Sensors({ snap }: { snap: Snapshot }) {
 }
 
 function Storage({ snap }: { snap: Snapshot }) {
+  const shown = snap.mounts.filter((m) => !isHidden(m));
+  const hidden = snap.mounts.length - shown.length;
   return (
     <section className="panel">
-      <header><h2><Link to="disk">Storage</Link></h2></header>
+      <header><h2><Link to="disk">Storage</Link></h2>{hidden > 0 && <Link to="disk">{hidden} hidden</Link>}</header>
+      {hidden > 0 && !shown.length && <p className="empty">All disks are hidden.</p>}
       <div className="stack">
-        {snap.mounts.map((m) => (
+        {shown.map((m) => (
           <Meter key={m.path} value={(m.used / m.total) * 100} label={m.path} right={`${bytes(m.used)} of ${bytes(m.total)}`} />
         ))}
       </div>
@@ -160,15 +164,17 @@ function Storage({ snap }: { snap: Snapshot }) {
 }
 
 const NO_READING = <span className="dim">–</span>;
-function Mounts({ snap }: { snap: Snapshot }) {
+function Mounts({ snap, prefs, set }: { snap: Snapshot; prefs: Prefs; set: SetPrefs }) {
+  const shown = snap.mounts.filter((m) => !isHidden(m));
   return (
     <section className="panel table-panel">
-      <header><h2>Storage</h2></header>
-      <div className="table-wrap">
+      <header><h2>Storage</h2><DiskMenu mounts={snap.mounts} prefs={prefs} set={set} /></header>
+      {snap.mounts.length > 0 && !shown.length && <p className="empty">All disks are hidden. Use Choose disks to show them again.</p>}
+      {shown.length > 0 && <div className="table-wrap">
         <table className="mounts">
           <thead><tr><th>Mounted at</th><th>Device</th><th>Space</th><th className="n">Read</th><th className="n">Write</th><th className="n">Busy</th></tr></thead>
           <tbody>
-            {snap.mounts.map((m) => (
+            {shown.map((m) => (
               <tr key={m.device}>
                 <td>
                   {m.path}
@@ -183,7 +189,7 @@ function Mounts({ snap }: { snap: Snapshot }) {
             ))}
           </tbody>
         </table>
-      </div>
+      </div>}
       <footer>Read, write and busy are for the whole device, whichever mount caused them. A dash means the device can't be measured.</footer>
     </section>
   );
@@ -478,7 +484,7 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
             <TimeChart {...chart} title="Response time" series={LATENCY} format={ms} floor={5} hint="Average time per request, including queueing" />
             <TimeChart {...chart} {...STALLED} series={DISK_STALL} />
           </div>
-          <Mounts snap={snap} />
+          <Mounts snap={snap} prefs={prefs} set={set} />
         </>
       );
     case "network":

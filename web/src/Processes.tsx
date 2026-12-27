@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Copy, X } from "l
 import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type ProcState, StateFilter, ZOMBIE_HELP, isKernel, nothingFound, stateOf } from "./ProcessCounts";
 import { type Series, Sparkline, TimeChart } from "./charts";
+import { copyText } from "./copy";
 import type { Proc } from "./data";
 import { GROUPS, type Grouping, type ProcHistory, type ProcPoint, parentsOf, procId } from "./history";
 import { COLUMN_NAMES, type Column, LEVELS, type Prefs, type SetPrefs, bytes, cpuShare, duration, memBase, pct, procCpu, rate } from "./prefs";
@@ -11,6 +12,7 @@ export type SortKey = "name" | "count" | ValueColumn;
 interface Row {
   key: string; name: string; count: number; depth: number; pid?: number; cmd: string;
   cpu: number; rss: number; swap: number; read: number | null; write: number | null; threads: number;
+  read_total: number | null; write_total: number | null;
   gpu: number | null; vram: number | null;
   user: string | null; nice: number | null; age: number | null;
   /** History ids of the processes in this row; in the tree its own comes first. */
@@ -27,7 +29,8 @@ const none = <span className="dim">–</span>;
 const io = (v: number | null, format = rate) => (v == null ? <span className="dim" title="Needs root to read">n/a</span> : v ? format(v) : none);
 const CELLS: Record<ValueColumn, (r: Row) => ReactNode> = {
   cpu: (r) => procCpu(r.cpu), rss: (r) => bytes(r.rss), swap: (r) => (r.swap ? bytes(r.swap) : none),
-  read: (r) => io(r.read), write: (r) => io(r.write), gpu: (r) => io(r.gpu, pct), vram: (r) => io(r.vram, bytes), threads: (r) => r.threads,
+  read: (r) => io(r.read), write: (r) => io(r.write),
+  read_total: (r) => io(r.read_total, bytes), write_total: (r) => io(r.write_total, bytes), gpu: (r) => io(r.gpu, pct), vram: (r) => io(r.vram, bytes), threads: (r) => r.threads,
   user: (r) => r.user ?? none, nice: (r) => r.nice ?? none, age: (r) => (r.age == null ? none : duration(r.age)),
 };
 
@@ -40,6 +43,7 @@ function add(r: Row, p: Proc) {
   r.members.push(procId(p));
   r.cpu += p.cpu; r.rss += p.rss; r.swap += p.swap; r.threads += p.threads;
   r.read = plus(r.read, p.read); r.write = plus(r.write, p.write);
+  r.read_total = plus(r.read_total, p.read_total); r.write_total = plus(r.write_total, p.write_total);
   r.gpu = plus(r.gpu, gpuSum(p, "busy")); r.vram = plus(r.vram, gpuSum(p, "vram"));
 }
 
@@ -92,7 +96,7 @@ function unfolded(rows: Row[], open: (r: Row) => boolean): Row[] {
   });
 }
 
-const SUMMED: readonly Column[] = ["cpu", "rss", "swap", "read", "write", "gpu", "vram", "threads"];
+const SUMMED: readonly Column[] = ["cpu", "rss", "swap", "read", "write", "read_total", "write_total", "gpu", "vram", "threads"];
 function Cell({ row, column }: { row: Row; column: ValueColumn }) {
   const text = CELLS[column](row);
   if (!row.own || row[column] == null || !SUMMED.includes(column)) return <td className="n">{text}</td>;
@@ -107,6 +111,9 @@ const DISK: Series<ProcPoint>[] = [
   { label: "Read", slot: 1, get: (p) => p.read },
   { label: "Write", slot: 2, get: (p) => p.write },
 ];
+/** Follows how Linux keeps these counters: see /proc/PID/io in proc.rst, and wait_task_zombie(). */
+const TOTALS = "Total read and written count disk use since the process started, plus child processes that ended and were cleared by it. "
+  + "Written can include data deleted before it reached the disk.";
 const NOTE = "Graphs start when this page opens.";
 function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; minutes: number }) {
   const points = useMemo(() => history.of(procId(proc), minutes), [proc, history, minutes]);
@@ -121,28 +128,6 @@ function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; 
         : <TimeChart {...chart} title="Disk" series={DISK} format={rate} floor={1e5} />}
     </>
   );
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch { /* Refused, or missing because the page is on plain HTTP: try the older way. */ }
-  const focused = document.activeElement as HTMLElement | null;
-  const area = document.createElement("textarea");
-  area.value = text;
-  area.readOnly = true;
-  area.style.cssText = "position:fixed;top:0;opacity:0";
-  document.body.append(area);
-  area.select();
-  try {
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  } finally {
-    area.remove();
-    focused?.focus({ preventScroll: true });
-  }
 }
 
 /** The collector cuts command lines at this many characters. */
@@ -330,6 +315,8 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
             {" "}100% CPU is {prefs.cpuScale === "machine" ? "the whole CPU" : "one full thread"}.
             Shared memory counts towards every process using it.
             {columns.includes("history") && " The top of a history graph is one full thread, or the peak if higher."}
+            {(columns.includes("read_total") || columns.includes("write_total"))
+              && ` ${TOTALS}${summed || isTree ? " Each row adds up only processes running now, so its total can fall when one exits." : ""}`}
           </span>
           {rows.length > limit && <button className="btn" onClick={() => setExtra(extra + 100)}>Show more</button>}
         </footer>
@@ -347,11 +334,13 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
                   ["PID", detail.pid], ["Parent", parent ? <button className="link" onClick={() => setSelected(parent.pid)}>{parent.name} <span className="pid">{parent.pid}</span></button> : detail.ppid || "None"], ["User", detail.user],
                   ["State", STATES[detail.state] ?? detail.state], ["CPU", procCpu(detail.cpu)],
                   ["Memory", bytes(detail.rss)], ["Swap", bytes(detail.swap)], ["Threads", detail.threads],
+                  ["Total read", io(detail.read_total, bytes)], ["Total written", io(detail.write_total, bytes)],
                   ["GPU", io(gpuSum(detail, "busy"), pct)], ["Video memory", io(gpuSum(detail, "vram"), bytes)],
                   ["Niceness", detail.nice], ["Running for", duration(detail.age)],
                 ] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
               </dl>
               {isTree && all.some((r) => r.own && r.pid === detail.pid) && <p className="dim note">For this process alone, without the ones under it.</p>}
+              {(detail.read_total != null || detail.write_total != null) && <p className="dim note">{TOTALS}</p>}
               {detail.state === "Z" && <p className="dim note">{ZOMBIE_HELP}</p>}
               <Graphs proc={detail} history={history} minutes={minutes} />
               <h3>Folder</h3><code>{detail.cwd ?? "Not readable"}</code>
