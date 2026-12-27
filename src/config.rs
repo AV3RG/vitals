@@ -33,8 +33,10 @@ enum Kind {
     Bool,
     Text(&'static [&'static str]),
     Number(&'static [i64]),
+    Seconds(&'static [f64]),
     Between(i64, i64),
     Columns,
+    Paths,
     Layout,
 }
 use Kind::*;
@@ -58,7 +60,9 @@ const PREFS: &[(&str, Kind)] = &[
     ("font", Text(&["plex", "system", "mono"])),
     ("size", Between(11, 18)),
     ("range", Number(&[1, 5, 15, 30, 60])),
-    ("refresh", Number(&[1, 2, 5, 10])),
+    ("refresh", Seconds(&[0.25, 0.5, 1.0, 2.0, 5.0, 10.0])),
+    ("smoothing", Number(&[0, 1, 2, 4])),
+    ("animate", Bool),
     ("lines", Text(&["thin", "normal", "bold"])),
     ("fill", Text(&["auto", "always", "never"])),
     ("gridlines", Bool),
@@ -69,7 +73,9 @@ const PREFS: &[(&str, Kind)] = &[
     ("clock", Text(&["auto", "12", "24"])),
     ("cpuScale", Text(&["thread", "machine"])),
     ("netVirtual", Bool),
+    ("hiddenMounts", Paths),
     ("procGroup", Text(&["none", "tree", "app", "folder"])),
+    ("procLevels", Text(&["1", "2", "3", "4", "all"])),
     ("procRows", Number(&[25, 50, 100, 250])),
     ("procKernel", Bool),
     ("procColumns", Columns),
@@ -78,6 +84,7 @@ const PREFS: &[(&str, Kind)] = &[
     ("alertDisk", Between(5, 90)),
     ("alertMemory", Between(5, 90)),
     ("alertStorage", Between(50, 99)),
+    ("alertHidden", Bool),
     ("layout", Layout),
 ];
 
@@ -89,6 +96,12 @@ fn is_id(v: &Value) -> bool {
     v.as_str().is_some_and(|s| {
         (1..=32).contains(&s.len())
             && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+    })
+}
+/// Without `#`, see `has_comment`.
+fn is_path(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        s.starts_with('/') && s.len() <= 256 && !s.contains(|c: char| c.is_control() || c == '#')
     })
 }
 fn unique<'a>(ids: impl Iterator<Item = &'a Value>) -> bool {
@@ -121,6 +134,9 @@ fn check_pref(key: &str, v: &Value) -> Result<(), String> {
         Bool => (v.is_boolean(), "true or false".into()),
         Text(of) => (v.as_str().is_some_and(|s| of.contains(&s)), format!("one of {}", list(of))),
         Number(of) => (v.as_i64().is_some_and(|n| of.contains(&n)), format!("one of {}", list(of))),
+        Seconds(of) => {
+            (v.as_f64().is_some_and(|n| of.contains(&n)), format!("one of {}", list(of)))
+        }
         Between(a, b) => (
             v.as_i64().is_some_and(|n| (*a..=*b).contains(&n)),
             format!("a whole number from {a} to {b}"),
@@ -128,6 +144,10 @@ fn check_pref(key: &str, v: &Value) -> Result<(), String> {
         Columns => (
             items().is_some_and(|a| a.iter().all(is_id) && unique(a.iter())),
             "a list of different column names".into(),
+        ),
+        Paths => (
+            items().is_some_and(|a| a.iter().all(is_path) && unique(a.iter())),
+            "a list of different full paths without a #".into(),
         ),
         Layout => (
             items().is_some_and(|a| {
@@ -176,8 +196,8 @@ fn plain(v: &toml_edit::Value) -> Value {
         T::InlineTable(t) => {
             Value::Object(t.iter().map(|(k, v)| (k.to_string(), plain(v))).collect())
         }
-        // No option takes these, so they fail the checks.
-        T::Float(_) | T::Datetime(_) => Value::Null,
+        T::Float(n) => (*n.value()).into(), // null, which fails the checks, if not finite
+        T::Datetime(_) => Value::Null,      // no option takes one
     }
 }
 fn host_name_ok(h: &str) -> bool {
@@ -302,7 +322,7 @@ fn toml_value(key: &str, v: &Value) -> toml_edit::Value {
             };
             format!("[\n{}]", panels.iter().map(row).collect::<String>())
         }
-        // Checked strings, whole numbers, booleans and lists of names are
+        // Checked strings, numbers, booleans and lists of names are
         // written the same way in JSON and TOML.
         v => v.to_string(),
     };
@@ -673,7 +693,9 @@ pub async fn save(State(app): State<Arc<App>>, req: Request) -> Response {
     let before = app.config.view();
     let result = try_save(&app, req).await;
     if app.config.view() != before {
-        let _ = app.tx.send(("config", "{}".into())); // open pages fetch it again
+        // Open pages fetch it again.
+        app.send_fast("config", &"{}".into());
+        let _ = app.tx.send(("config", "{}".into()));
     }
     match result {
         Ok(()) => show(State(app)).await,

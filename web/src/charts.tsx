@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type PointerEvent, type ReactNode, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Live, steady } from "./Live";
 import type { Point } from "./data";
 import { clock, fillMode } from "./prefs";
 import { Link, type Page } from "./router";
@@ -23,6 +24,12 @@ interface ChartProps<P> {
   /** Fixed top of the axis; otherwise it fits the data, but never below `floor`. */
   max?: number;
   floor?: number;
+  /** Never smooth the current values. */
+  exact?: boolean;
+  /** What is being measured, if that can change: values don't count from one to another. */
+  subject?: string;
+  /** Milliseconds without a point that leave a hole in the line. */
+  gap?: number;
   /** 1024 for memory, so ticks land on round GiB. */
   unit?: number;
 }
@@ -30,7 +37,7 @@ interface ChartProps<P> {
 const TOP = 8, BOTTOM = 20, LEFT = 66, RIGHT = 4;
 const GAP_MS = 5000;
 /** Process scans can be 5 s apart. */
-const SCAN_GAP_MS = 12_500;
+export const SCAN_GAP_MS = 12_500;
 
 function niceMax(v: number, unit: number) {
   const scale = unit ** Math.max(0, Math.floor(Math.log(Math.max(v, 1)) / Math.log(unit)));
@@ -51,11 +58,19 @@ function useSize() {
   return [ref, size] as const;
 }
 
-/** At most `n` evenly spaced points, always keeping the newest. */
-function thin<P>(points: P[], n: number) {
-  const step = Math.ceil(points.length / n);
-  return step <= 1 ? points : points.filter((_, i) => (points.length - 1 - i) % step === 0);
+/** A little over 5 minutes of seconds, so that range is drawn whole. */
+const PLOTTED = 320;
+/**
+ * About `n` points for a range, always keeping the newest. Points can be unevenly
+ * spaced, so this keeps the last of each time slot. Slots don't move with the
+ * range, or the line would change shape on every update.
+ */
+function thin<P extends Timed>(points: P[], minutes: number, n: number) {
+  if (points.length <= n) return points;
+  const slot = (p: P) => Math.floor((p.t * n) / (minutes * 60_000));
+  return points.filter((p, i) => i === points.length - 1 || slot(p) !== slot(points[i + 1]));
 }
+const gapFor = (minutes: number, n: number, least = GAP_MS) => Math.max(least, ((minutes * 60_000) / n) * 2.5);
 
 function linePath<P extends Timed>(points: P[], get: Series<P>["get"], x: (t: number) => number, y: (v: number) => number, gap: number) {
   let d = "", last = -Infinity;
@@ -69,7 +84,7 @@ function linePath<P extends Timed>(points: P[], get: Series<P>["get"], x: (t: nu
 }
 
 export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartProps<P>) {
-  const { title, hint, note, to, points, minutes, series, format, floor = 1, unit = 1000 } = props;
+  const { title, hint, note, to, points, minutes, series, format, exact, subject, floor = 1, unit = 1000 } = props;
   const [ref, { width, H }] = useSize();
   const [hoverT, setHoverT] = useState<number | null>(null);
   const [table, setTable] = useState(false);
@@ -77,12 +92,12 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
   const end = points.at(-1)?.t ?? 0;
   const start = end - minutes * 60_000;
   const visible = points.filter((p) => p.t >= start);
-  const plotted = thin(visible, 300);
+  const plotted = thin(visible, minutes, PLOTTED);
   const peak = Math.max(floor, ...visible.flatMap((p) => series.map((s) => s.get(p) ?? 0)));
   const max = props.max ?? niceMax(peak, unit);
   const x = (t: number) => LEFT + ((t - start) / (end - start || 1)) * (width - LEFT - RIGHT);
   const y = (v: number) => TOP + (1 - Math.min(v, max) / max) * (H - TOP - BOTTOM);
-  const gap = Math.max(GAP_MS, ((plotted[1]?.t ?? 0) - (plotted[0]?.t ?? 0)) * 2.5);
+  const gap = gapFor(minutes, PLOTTED, props.gap);
 
   const nearest = (t: number) =>
     visible.reduce<P | null>((best, p) => (!best || Math.abs(p.t - t) < Math.abs(best.t - t) ? p : best), null);
@@ -114,7 +129,7 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
             <table>
               <thead><tr><th>Time</th>{series.map((s) => <th key={s.label} className="n">{s.label}</th>)}</tr></thead>
               <tbody>
-                {thin(visible, 60).reverse().map((p) => (
+                {thin(visible, minutes, 60).reverse().map((p) => (
                   <tr key={p.t}>
                     <td>{clock(p.t)}</td>
                     {series.map((s) => <td key={s.label} className="n">{s.get(p) == null ? "–" : format(s.get(p)!)}</td>)}
@@ -176,7 +191,7 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
         {series.map((s) => (
           <li key={s.label}>
             <i style={{ background: `var(--series-${s.slot})` }} />
-            {s.label} <b>{latest && s.get(latest) != null ? format(s.get(latest)!) : s.none ?? "–"}</b>
+            {s.label} <b><Live key={subject} value={exact ? latest && s.get(latest) : steady(visible, s.get)} format={format} none={s.none} /></b>
           </li>
         ))}
       </ul>
@@ -227,14 +242,13 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
   const end = points.at(-1)?.t ?? 0;
   const start = end - minutes * 60_000;
   const visible = points.filter((p) => p.t >= start);
-  const plotted = thin(visible, 150);
-  const gap = Math.max(GAP_MS, ((plotted[1]?.t ?? 0) - (plotted[0]?.t ?? 0)) * 2.5);
+  const plotted = thin(visible, minutes, 150);
+  const gap = gapFor(minutes, 150);
   const x = (t: number) => ((t - start) / (end - start || 1)) * 100;
   const y = (v: number) => 100 - ((Math.min(max, Math.max(min, v)) - min) / (max - min)) * 100;
   const hover = hoverT == null ? null
     : visible.reduce<Point | null>((best, p) => (!best || Math.abs(p.t - hoverT) < Math.abs(best.t - hoverT) ? p : best), null);
-  const shown = hover ?? visible.at(-1);
-  const show = (v: number | undefined) => (v == null ? "–" : format(v));
+  const show = (v: number | null | undefined) => (v == null ? "–" : format(v));
   const move = (e: PointerEvent<SVGSVGElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
     setHoverT(start + ((e.clientX - box.left) / box.width) * (end - start));
@@ -249,15 +263,16 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
         {items.map(({ key, name, note, get }) => {
           const d = linePath(plotted, get, x, y, gap);
           const whole = plotted.length > 1 && get(plotted[0]) != null && get(plotted[plotted.length - 1]) != null && !d.slice(1).includes("M");
+          const now = hover ? get(hover) : steady(visible, get);
           const values = range ? visible.map(get).filter((v) => v != null) : [];
           return (
             <li key={key}>
               <div>
                 <span>{name}</span>
                 {note && !hover && <span className="dim">{note}</span>}
-                <b>{shown && show(get(shown))}</b>
+                <b>{hover ? show(now) : <Live value={now} format={format} />}</b>
               </div>
-              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`${name}, now ${shown && show(get(shown))}`}
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`${name}, now ${show(now)}`}
                 onPointerMove={move} onPointerLeave={() => setHoverT(null)}>
                 <line className="grid" x1={0} x2={100} y1={50} y2={50} />
                 {whole && fillMode() !== "never" && <path d={`${d}L100 100L${x(plotted[0].t)} 100Z`} className="area" />}

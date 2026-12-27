@@ -324,14 +324,8 @@ async fn send(address: std::net::SocketAddr, request: String) -> (u16, String) {
 async fn only_the_page_itself_can_save() {
     let dir = Dir::new("http");
     let path = dir.file("");
-    let app = Arc::new(App {
-        tx: tokio::sync::broadcast::channel(8).0,
-        history: RwLock::default(),
-        sampled: RwLock::default(),
-        latest: RwLock::default(),
-        hosts: vec!["localhost".into()],
-        config: open(flags(&path)),
-    });
+    let (app, _woken) = App::new(vec!["localhost".into()], open(flags(&path)));
+    let mut fast = app.fast[0].subscribe();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, crate::router(app)).await });
@@ -383,11 +377,13 @@ async fn only_the_page_itself_can_save() {
     assert!(code == 405 && !text.to_lowercase().contains("access-control-allow"));
     assert_eq!(request("POST", host, &good, ok).await.0, 405);
     assert_eq!(read(&path), "");
+    assert!(fast.try_recv().is_err());
 
     let (code, text) =
         request("PATCH", host, &format!("{good}Sec-Fetch-Site: same-origin\r\n"), ok).await;
     assert!(code == 200 && text.contains(r#""history_minutes":30"#), "{text}");
     assert_eq!(read(&path), "history_minutes = 30\n");
+    assert_eq!(fast.try_recv().unwrap().0, "config"); // viewers at a fast rate hear of it too
     let (code, text) = request("GET", host, "", "").await;
     assert!(code == 200 && !text.contains(dir.0.to_str().unwrap()) && !text.contains(".toml"));
 }
@@ -396,4 +392,31 @@ async fn only_the_page_itself_can_save() {
 fn column_names_may_have_underscores() {
     assert_eq!(check_pref("procColumns", &json!(["cpu", "read_total"])), Ok(()));
     assert!(check_pref("procColumns", &json!(["cpu", "Read total"])).is_err());
+}
+
+#[test]
+fn defaults_take_every_kind_of_setting_and_survive_a_restart() {
+    let dir = Dir::new("kinds");
+    let path = dir.file("");
+    let defaults = json!({
+        "refresh": 0.25, "smoothing": 2, "animate": true, "procLevels": "all",
+        "alertHidden": false, "hiddenMounts": ["/", "/mnt/a \"b\" \\c é"],
+    });
+    let change = Change { defaults: defaults.as_object().cloned(), ..Default::default() };
+    open(flags(&path)).save(&change).unwrap();
+    assert_eq!(Value::Object(open(flags(&path)).shared.read().unwrap().defaults.clone()), defaults);
+
+    for refresh in [json!(1), json!(0.5)] {
+        assert_eq!(check_pref("refresh", &refresh), Ok(()));
+    }
+    for (key, bad) in [
+        ("refresh", json!(0.1)),
+        ("refresh", json!(null)),
+        ("smoothing", json!(0.5)),
+        ("hiddenMounts", json!(["mnt"])),
+        ("hiddenMounts", json!(["/a#b"])),
+        ("hiddenMounts", json!(["/a\u{7f}b"])),
+    ] {
+        assert!(check_pref(key, &bad).is_err(), "{key} {bad}");
+    }
 }

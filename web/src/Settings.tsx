@@ -1,5 +1,5 @@
 import { type ReactNode, useRef, useState } from "react";
-import { COLUMN_NAMES, type Column, type Prefs, type SetPrefs, clean, defaultPrefs, ranges } from "./prefs";
+import { COLUMN_NAMES, type Column, LEVELS, type Prefs, SMOOTHING, type SetPrefs, clean, defaultPrefs, ranges } from "./prefs";
 import { type Change, type Server, saveServer } from "./server";
 
 const THEMES: [string, string][] = [
@@ -60,9 +60,9 @@ export function Settings({ prefs, set, server }: { prefs: Prefs; set: SetPrefs; 
       </div>
     </Row>
   );
-  const toggle = (k: "gridlines" | "procKernel" | "alerts", label: string, help?: string) => (
+  const toggle = (k: "animate" | "gridlines" | "procKernel" | "alerts" | "alertHidden", label: string, help?: string) => (
     <Row label={label} help={help}>
-      <input type="checkbox" role="switch" aria-label={label} checked={prefs[k]} onChange={(e) => set({ [k]: e.target.checked })} />
+      <input type="checkbox" role="switch" aria-label={label} checked={prefs[k]} disabled={k === "alertHidden" && !prefs.alerts} onChange={(e) => set({ [k]: e.target.checked })} />
     </Row>
   );
   const slider = (k: "alertTemp" | "alertDisk" | "alertMemory" | "alertStorage", label: string, min: number, max: number, unit: string, help: string) => (
@@ -119,7 +119,9 @@ export function Settings({ prefs, set, server }: { prefs: Prefs; set: SetPrefs; 
       </section>
       <section className="panel">
         <h2>Updates and units</h2>
-        {choice("refresh", "Update the screen every", [[1, "1 s"], [2, "2 s"], [5, "5 s"], [10, "10 s"]], "Slower is lighter on the browser. Measurements are still taken every second.")}
+        {choice("refresh", "Update the screen every", [[0.25, "250 ms"], [0.5, "500 ms"], [1, "1 s"], [2, "2 s"], [5, "5 s"], [10, "10 s"]], "Below 1 s, CPU, memory, disk and network are measured that often, which uses more CPU. The rest is still measured every second, and processes less often.")}
+        {choice("smoothing", "Smooth numbers over", SMOOTHING.map((s) => [s, s ? `${s} s` : "Off"]), "Steadies current CPU, GPU, disk, network, temperature and fan readings in the key numbers and beside graphs. Longer is calmer but slower to react. Graph lines, tables, warnings, memory in use, load, stalled time, counts and process details stay exact.")}
+        {toggle("animate", "Animate numbers", "The large key numbers and the current values beside graphs count to each new value. Off while your system asks for reduced motion.")}
         {choice("tempUnit", "Temperature", [["c", "°C"], ["f", "°F"]])}
         {choice("memUnit", "Memory and storage", [["binary", "GiB"], ["decimal", "GB"]])}
         {choice("netUnit", "Network speed", [["bytes", "Bytes"], ["bits", "Bits"]])}
@@ -129,6 +131,7 @@ export function Settings({ prefs, set, server }: { prefs: Prefs; set: SetPrefs; 
       <section className="panel">
         <h2>Processes</h2>
         {choice("procGroup", "Show as", [["none", "List"], ["tree", "Tree"], ["app", "By app"], ["folder", "By folder"]])}
+        {choice("procLevels", "Tree levels open at first", LEVELS.map((l) => [l, l === "all" ? "All" : l]), "Each branch can also be opened and closed in the tree.")}
         {choice("procRows", "Rows shown at first", [[25, "25"], [50, "50"], [100, "100"], [250, "250"]])}
         {toggle("procKernel", "Kernel threads", "Include the system's own background threads.")}
         <Row label="Columns">
@@ -146,6 +149,7 @@ export function Settings({ prefs, set, server }: { prefs: Prefs; set: SetPrefs; 
         {slider("alertDisk", "Waiting on disk", 5, 90, "%", "Share of the last minute.")}
         {slider("alertMemory", "Waiting on memory", 5, 90, "%", "Share of the last minute.")}
         {slider("alertStorage", "Storage used", 50, 99, "%", "For each drive.")}
+        {toggle("alertHidden", "Storage warnings for hidden disks", "Disks are hidden on the disk page.")}
       </section>
       <section className="panel">
         <h2>Layout and backup</h2>

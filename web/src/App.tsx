@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Home } from "./Home";
+import { steady } from "./Live";
 import { Processes, type SortKey } from "./Processes";
 import { Settings } from "./Settings";
+import { CopyReadings } from "./copy";
 import { type Status, useLive } from "./data";
 import { Detail } from "./panels";
 import { configure, ranges, usePrefs } from "./prefs";
@@ -19,11 +21,11 @@ export function App() {
   const [paused, setPaused] = useState(false);
   const [editing, setEditing] = useState(false);
   const page = usePage();
-  const { points, snap, procs, history, status } = useLive(paused, prefs.refresh, keep);
+  const { points, snap, procs, history, status } = useLive(paused, prefs.refresh, prefs.range, keep);
   configure(prefs, snap?.cores.length ?? 1);
 
   useEffect(() => { if (page) setEditing(false); }, [page]);
-  const cpu = points.at(-1)?.cpu;
+  const cpu = steady(points, (p) => p.cpu);
   useEffect(() => { document.title = cpu == null ? "Vitals" : `${Math.round(cpu)}% CPU – Vitals`; }, [cpu]);
 
   const view = snap && points.length ? { snap, points, procs, minutes: prefs.range } : null;
@@ -31,9 +33,12 @@ export function App() {
   return (
     <>
       <header className="topbar">
-        <h1>
-          {page ? <><Link to="">{snap?.host ?? "Vitals"}</Link> <span className="dim">/</span> {PAGES[page]}</> : snap?.host ?? "Vitals"}
-        </h1>
+        <div className="title">
+          <h1>
+            {page ? <><Link to="">{snap?.host ?? "Vitals"}</Link> <span className="dim">/</span> {PAGES[page]}</> : snap?.host ?? "Vitals"}
+          </h1>
+          {view && page !== "settings" && <CopyReadings point={view.points[view.points.length - 1]} snap={view.snap} />}
+        </div>
         <div className="actions">
           <span className={`status ${status}`} role="status"><i />{STATUS[status]}</span>
           {page !== "settings" && (
@@ -52,7 +57,7 @@ export function App() {
           : !page ? <Home key={String(editing)} {...view} prefs={prefs} set={set} editing={editing} setEditing={setEditing} />
           : (
             <>
-              <Detail {...view} page={page} prefs={prefs} set={set} />
+              <Detail key={page} {...view} page={page} prefs={prefs} set={set} />
               {sort && <Processes key={page} procs={procs} history={history} prefs={prefs} set={set} by={sort} counts={page === "processes"} />}
             </>
           )}
