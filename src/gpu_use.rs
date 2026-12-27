@@ -16,6 +16,9 @@ pub struct GpuUse {
     /// until there are two readings to compare.
     pub busy: Option<f64>,
     pub vram: Option<u64>,
+    /// The driver can't say how busy a process keeps the GPU.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub memory_only: bool,
 }
 
 /// Nanoseconds each engine has worked. Ones never used are missing.
@@ -177,7 +180,7 @@ impl Scan {
             let busy = engines.map(|e| {
                 (e.into_values().max().unwrap_or(0) as f64 / 1e9 / secs * 100.0).min(100.0)
             });
-            out.entry(pid).or_default().push(GpuUse { id, busy, vram });
+            out.entry(pid).or_default().push(GpuUse { id, busy, vram, memory_only: false });
         }
         out
     }
@@ -266,7 +269,9 @@ mod tests {
             s.finish(start + Duration::from_secs(secs), &mut before)
         };
         let mb = |n: u64| Some(n << 20);
-        let one = |busy, vram| vec![GpuUse { id: "0000:00:00.0".into(), busy, vram }];
+        let one = |busy, vram| {
+            vec![GpuUse { id: "0000:00:00.0".into(), busy, vram, memory_only: false }]
+        };
 
         // Two descriptors and a child share client 1; client 2 is a second opening.
         fd(10, 3, "/dev/dri/renderD128", &info(1, 1_000, 0));

@@ -1,5 +1,6 @@
 //! Reads system state from /proc and /sys. Nothing here writes or signals.
 use crate::gpu_use::{self, GpuUse};
+use crate::nvidia::{self, Card, Nvidia, Reading, State, States};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -131,9 +132,15 @@ pub struct Gpu {
     /// PCI address, which stays the same across reboots.
     pub id: String,
     pub name: String,
-    /// Whether the driver is one that reports load; known even while asleep.
+    /// Whether the driver reports load, as far as is known while asleep.
     pub supported: bool,
     pub asleep: bool,
+    /// Run by NVIDIA's own driver.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub nvidia: bool,
+    /// Awake, but not read so that a GPU can fall asleep.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resting: bool,
     pub busy: Option<f64>,
     pub vram_used: Option<u64>,
     pub vram_total: Option<u64>,
@@ -464,6 +471,8 @@ pub struct Sampler {
     cpu_model: String,
     max_mhz: f64,
     gpu_names: HashMap<String, String>,
+    nvidia: Nvidia,
+    nvidia_use: HashMap<u32, Vec<GpuUse>>,
 }
 
 impl Sampler {
@@ -503,6 +512,8 @@ impl Sampler {
                 .unwrap_or(0.0)
                 / 1000.0,
             gpu_names: HashMap::new(),
+            nvidia: Nvidia::default(),
+            nvidia_use: HashMap::new(),
         }
     }
 
@@ -607,13 +618,18 @@ impl Sampler {
         }
         let psi = |k: &str| parse_psi(&read(format!("/proc/pressure/{k}")).unwrap_or_default());
         let (psi_cpu, psi_mem, psi_io) = (psi("cpu"), psi("memory"), psi("io"));
-        let (temps, fans) = sensors();
+        let (mut temps, fans) = sensors();
         let cpu_temp = temps
             .iter()
             .find(|s| matches!(s.chip.as_str(), "k10temp" | "zenpower" | "coretemp"))
             .or_else(|| temps.iter().find(|s| s.chip == "acpitz"))
             .map(|s| s.value);
-        let gpus = gpus(Path::new("/sys/class/drm"), &temps, &mut self.gpu_names);
+        let cards = nvidia::cards(Path::new("/sys/bus/pci/drivers/nvidia"));
+        let nvidia = self.nvidia.poll(&cards, self.procs_primed());
+        self.nvidia_use = nvidia::by_process(&nvidia);
+        let drm = Path::new("/sys/class/drm");
+        let gpus = gpus(drm, &temps, &mut self.gpu_names, &cards, &nvidia);
+        temps.extend(gpus.iter().filter_map(nvidia_sensor));
         let ncpu = cur.cpu.len().saturating_sub(1);
 
         let point = Point {
@@ -823,6 +839,10 @@ impl Sampler {
             if let (Some(gpus), Some(found)) = (&mut p.gpus, used.remove(&p.pid)) {
                 *gpus = found;
             }
+            // NVML lists everyone's processes, also ones we can't look into.
+            if let Some(found) = self.nvidia_use.get(&p.pid) {
+                p.gpus.get_or_insert_default().extend(found.iter().cloned());
+            }
         }
         self.cache.retain(|pid, _| counts.contains_key(pid));
         self.prev_procs = Some((now, counts));
@@ -942,29 +962,75 @@ fn gpu_name(device: &Path) -> String {
     format!("{vendor} {kind}")
 }
 
+/// NVIDIA's driver has no hwmon entry, so its temperature is not in `sensors()`.
+fn nvidia_sensor(g: &Gpu) -> Option<Sensor> {
+    let value = g.temp.filter(|_| g.nvidia)?;
+    Some(Sensor { id: format!("nvidia/{}", g.id), chip: "nvidia".into(), label: "GPU".into(), value })
+}
+
 /// Temperatures come from `sensors()`, so each one is only read once a second.
-fn gpus(drm: &Path, temps: &[Sensor], names: &mut HashMap<String, String>) -> Vec<Gpu> {
+/// `cards` and `read_nvidia` are for GPUs run by NVIDIA's driver.
+fn gpus(
+    drm: &Path,
+    temps: &[Sensor],
+    names: &mut HashMap<String, String>,
+    cards: &[Card],
+    read_nvidia: &States,
+) -> Vec<Gpu> {
     let target = |p: PathBuf| fs::read_link(p).ok().map(|t| base(&t));
     let mut seen = HashMap::new();
-    dirs(drm)
+    let mut devices: Vec<(String, PathBuf)> = dirs(drm)
         .iter()
         .filter(|p| {
             base(p).strip_prefix("card").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
         })
         .map(|p| {
             let d = p.join("device");
-            let id = target(d.clone()).unwrap_or_else(|| base(p));
+            (target(d.clone()).unwrap_or_else(|| base(p)), d)
+        })
+        .collect();
+    for c in cards {
+        if !devices.iter().any(|(id, _)| *id == c.id) {
+            devices.push((c.id.clone(), c.device.clone()));
+        }
+    }
+    devices
+        .into_iter()
+        .map(|(id, d)| {
+            let driver = target(d.join("driver")).unwrap_or_default();
+            let asleep = asleep(&d);
+            let nvidia = driver == "nvidia";
+            let state = read_nvidia.get(&id).filter(|_| nvidia && !asleep);
+            if let Some(State::Read(Reading { name: Some(name), .. })) = state {
+                names.insert(id.clone(), name.clone());
+            }
             let name = names.entry(id.clone()).or_insert_with(|| gpu_name(&d)).clone();
             let n = seen.entry(name.clone()).and_modify(|n| *n += 1).or_insert(1);
             let gpu = Gpu {
                 id,
                 name: if *n > 1 { format!("{name} {n}") } else { name },
-                supported: target(d.join("driver")).as_deref() == Some("amdgpu"),
-                asleep: asleep(&d),
+                supported: driver == "amdgpu" || nvidia && state != Some(&State::Failed),
+                asleep,
+                nvidia,
+                resting: state == Some(&State::Resting),
                 ..Default::default()
             };
             if gpu.asleep {
                 return gpu;
+            }
+            if nvidia {
+                let Some(State::Read(r)) = state else { return gpu };
+                return Gpu {
+                    busy: r.busy,
+                    vram_used: r.vram_used,
+                    vram_total: r.vram_total,
+                    watts: r.watts,
+                    watts_limit: r.watts_limit,
+                    core_mhz: r.core_mhz,
+                    mem_mhz: r.mem_mhz,
+                    temp: r.temp,
+                    ..gpu
+                };
             }
             let hwmon = dirs(d.join("hwmon")).into_iter().next().unwrap_or_default();
             let sensor = |f: &str| num::<f64>(hwmon.join(f));
@@ -1213,8 +1279,8 @@ bad: 1 2",
             value,
         };
         let temps = [edge("hwmon30/temp1", 99.0), edge("hwmon3/temp1", 68.0)];
-        let found = gpus(&root.join("drm"), &temps, &mut HashMap::new());
-        let none = gpus(&root.join("missing"), &temps, &mut HashMap::new());
+        let found = gpus(&root.join("drm"), &temps, &mut HashMap::new(), &[], &States::new());
+        let none = gpus(&root.join("missing"), &temps, &mut HashMap::new(), &[], &States::new());
         fs::remove_dir_all(&root).unwrap();
 
         assert!(none.is_empty());
@@ -1229,5 +1295,75 @@ bad: 1 2",
             let (id, name) = (g.id.clone(), g.name.clone());
             assert_eq!(*g, Gpu { id, name, asleep, ..Default::default() });
         }
+    }
+    /// Cards 0 to 3 run by NVIDIA's driver: read, asleep, failed and resting. Card
+    /// 4 has no DRM entry, card 5 has nouveau.
+    #[test]
+    fn nvidia_readings_go_to_the_right_card() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("vitals-nvidia-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (drm, driver) = (root.join("drm"), root.join("drivers/nvidia"));
+        fs::create_dir_all(&driver).unwrap();
+        fs::write(driver.join("bind"), "").unwrap();
+        let id = |i: usize| format!("0000:0{i}:00.0");
+        for i in 0..6 {
+            let dev = root.join(id(i));
+            fs::create_dir_all(dev.join("power")).unwrap();
+            let status = if i == 1 { "suspended" } else { "active" };
+            fs::write(dev.join("power/runtime_status"), status).unwrap();
+            fs::write(dev.join("vendor"), "0x10de").unwrap();
+            if i == 5 {
+                symlink("/drivers/nouveau", dev.join("driver")).unwrap();
+            } else {
+                symlink(&driver, dev.join("driver")).unwrap();
+                symlink(&dev, driver.join(id(i))).unwrap();
+            }
+            if i != 4 {
+                fs::create_dir_all(drm.join(format!("card{i}"))).unwrap();
+                symlink(&dev, drm.join(format!("card{i}/device"))).unwrap();
+            }
+        }
+        let reading = |temp| {
+            State::Read(Reading {
+                name: Some("Card".into()),
+                vram_used: Some(5),
+                temp,
+                procs: [(7, Some(3))].into(),
+                ..Default::default()
+            })
+        };
+        // The second one is from just before it fell asleep.
+        let states = [reading(Some(50.0)), reading(Some(60.0)), State::Failed, State::Resting];
+        let states: States =
+            states.into_iter().enumerate().map(|(i, s)| (id(i), s)).chain([(id(4), reading(None))]).collect();
+        let cards = nvidia::cards(&driver);
+        let mut names = HashMap::new();
+        let found = gpus(&drm, &[], &mut names, &cards, &states);
+        let pending = gpus(&drm, &[], &mut names, &cards, &States::new());
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(cards.len(), 5);
+        let ids = |l: &[Gpu]| l.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&found), [0, 1, 2, 3, 5, 4].map(id));
+        assert_eq!(ids(&pending), ids(&found));
+        let supported = |l: &[Gpu]| l.iter().map(|g| g.supported).collect::<Vec<_>>();
+        assert_eq!(supported(&found), [true, true, false, true, false, true]);
+        assert_eq!(supported(&pending), [true, true, true, true, false, true]);
+        assert_eq!((found[0].name.as_str(), found[5].name.as_str()), ("Card", "Card 2"));
+        assert_eq!((found[0].vram_used, found[0].busy, found[0].temp_mem), (Some(5), None, None));
+        assert!(found[1].asleep && !found[1].resting && found[1].vram_used.is_none());
+        assert!(found[3].resting && found[3].vram_used.is_none());
+        assert!(!found[4].nvidia);
+        let sensors: Vec<_> = found.iter().filter_map(nvidia_sensor).collect();
+        assert_eq!(sensors.len(), 1);
+        assert_eq!((sensors[0].id.as_str(), sensors[0].value), ("nvidia/0000:00:00.0", 50.0));
+
+        let used = &nvidia::by_process(&states)[&7];
+        assert_eq!(used.len(), 3);
+        assert!(used.iter().all(|u| u.busy.is_none() && u.vram == Some(3) && u.memory_only));
+        // GPUs of other drivers must look the same to scripts as before.
+        let json = serde_json::to_string(&found[4]).unwrap();
+        assert!(!json.contains("nvidia") && !json.contains("resting"));
     }
 }

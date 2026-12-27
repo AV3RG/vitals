@@ -1,4 +1,5 @@
 mod gpu_use;
+mod nvidia;
 mod sample;
 
 use axum::{
