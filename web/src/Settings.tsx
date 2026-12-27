@@ -23,9 +23,9 @@ export function Settings({ prefs, set }: { prefs: Prefs; set: SetPrefs }) {
       </div>
     </Row>
   );
-  const toggle = (k: "gridlines" | "procKernel" | "alerts", label: string, help?: string) => (
+  const toggle = (k: "gridlines" | "procKernel" | "alerts" | "alertHidden", label: string, help?: string) => (
     <Row label={label} help={help}>
-      <input type="checkbox" role="switch" aria-label={label} checked={prefs[k]} onChange={(e) => set({ [k]: e.target.checked })} />
+      <input type="checkbox" role="switch" aria-label={label} checked={prefs[k]} disabled={k === "alertHidden" && !prefs.alerts} onChange={(e) => set({ [k]: e.target.checked })} />
     </Row>
   );
   const slider = (k: "alertTemp" | "alertDisk" | "alertMemory" | "alertStorage", label: string, min: number, max: number, unit: string, help: string) => (
@@ -109,6 +109,7 @@ export function Settings({ prefs, set }: { prefs: Prefs; set: SetPrefs }) {
         {slider("alertDisk", "Waiting on disk", 5, 90, "%", "Share of the last minute.")}
         {slider("alertMemory", "Waiting on memory", 5, 90, "%", "Share of the last minute.")}
         {slider("alertStorage", "Storage used", 50, 99, "%", "For each drive.")}
+        {toggle("alertHidden", "Storage warnings for hidden disks", "Disks are hidden on the disk page.")}
       </section>
       <section className="panel">
         <h2>Layout and backup</h2>
