@@ -8,13 +8,16 @@ export const COLUMN_NAMES = {
 } as const;
 export type Column = keyof typeof COLUMN_NAMES;
 
+/** How many levels of the process tree start open. */
+export const LEVELS = ["1", "2", "3", "4", "all"];
+
 export interface Prefs {
   theme: string; accent: string; density: string; font: string; size: number;
   range: number; refresh: number;
   lines: string; fill: string; gridlines: boolean; chartHeight: string;
   tempUnit: string; memUnit: string; netUnit: string; clock: string; cpuScale: string;
   netVirtual: boolean;
-  procGroup: string; procRows: number; procKernel: boolean; procColumns: Column[];
+  procGroup: string; procLevels: string; procRows: number; procKernel: boolean; procColumns: Column[];
   alerts: boolean; alertTemp: number; alertDisk: number; alertMemory: number; alertStorage: number;
   layout: Item[];
 }
@@ -24,7 +27,7 @@ export const DEFAULTS: Prefs = {
   lines: "normal", fill: "auto", gridlines: true, chartHeight: "medium",
   tempUnit: "c", memUnit: "binary", netUnit: "bytes", clock: "auto", cpuScale: "thread",
   netVirtual: false,
-  procGroup: "none", procRows: 100, procKernel: true, procColumns: ["cpu", "history", "rss", "swap", "read", "write", "command"],
+  procGroup: "none", procLevels: "2", procRows: 100, procKernel: true, procColumns: ["cpu", "history", "rss", "swap", "read", "write", "command"],
   alerts: true, alertTemp: 80, alertDisk: 25, alertMemory: 10, alertStorage: 90,
   layout: DEFAULT_LAYOUT,
 };
@@ -45,6 +48,7 @@ export function clean(saved: unknown): Prefs {
   p.size = Math.min(18, Math.max(11, p.size));
   p.theme = p.theme === "midnight" ? "black" : p.theme;
   p.procColumns = p.procColumns.filter((c) => Object.hasOwn(COLUMN_NAMES, c));
+  if (!LEVELS.includes(p.procLevels)) p.procLevels = DEFAULTS.procLevels;
   p.layout = p.layout.filter((i) => i && typeof i.i === "string" && [i.x, i.y, i.w, i.h].every(Number.isFinite));
   return p;
 }

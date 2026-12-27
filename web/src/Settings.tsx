@@ -1,6 +1,6 @@
 import { type ReactNode, useRef, useState } from "react";
 import { DEFAULT_LAYOUT } from "./layout";
-import { COLUMN_NAMES, type Column, DEFAULTS, type Prefs, type SetPrefs, clean } from "./prefs";
+import { COLUMN_NAMES, type Column, DEFAULTS, LEVELS, type Prefs, type SetPrefs, clean } from "./prefs";
 
 const THEMES: [string, string][] = [
   ["system", "Match system"], ["light", "Light"], ["dark", "Dark"], ["black", "Black"], ["nord", "Nord"],
@@ -92,6 +92,7 @@ export function Settings({ prefs, set }: { prefs: Prefs; set: SetPrefs }) {
       <section className="panel">
         <h2>Processes</h2>
         {choice("procGroup", "Show as", [["none", "List"], ["tree", "Tree"], ["app", "By app"], ["folder", "By folder"]])}
+        {choice("procLevels", "Tree levels open at first", LEVELS.map((l) => [l, l === "all" ? "All" : l]), "Each branch can also be opened and closed in the tree.")}
         {choice("procRows", "Rows shown at first", [[25, "25"], [50, "50"], [100, "100"], [250, "250"]])}
         {toggle("procKernel", "Kernel threads", "Include the system's own background threads.")}
         <Row label="Columns">

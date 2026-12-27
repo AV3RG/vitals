@@ -199,6 +199,12 @@ table.ifaces { white-space: nowrap; }
 .procs th.history { width: calc(11em + 20px); }
 .procs :is(th, td).history { padding-left: 20px; white-space: nowrap; }
 .procs.with-command th.name { width: 230px; }
+.procs.tree.with-command th.name { width: 270px; }
+.fold { display: inline-grid; place-items: center; width: 24px; height: 24px; margin: -4px 0; vertical-align: middle; color: var(--muted); }
+button.fold:hover { color: var(--ink); }
+.fold:focus-visible { outline-offset: -2px; }
+.total { position: relative; font-weight: 600; } /* positioned to hold its .sr-only text, which would otherwise widen the page */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .with-command td.name, td.cmd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .procs td.name { overflow-wrap: anywhere; }
 td.cmd { font: 0.92em var(--mono); color: var(--muted); }
