@@ -28,12 +28,16 @@ interface ChartProps<P> {
   exact?: boolean;
   /** What is being measured, if that can change: values don't count from one to another. */
   subject?: string;
+  /** Milliseconds without a point that leave a hole in the line. */
+  gap?: number;
   /** 1024 for memory, so ticks land on round GiB. */
   unit?: number;
 }
 
 const TOP = 8, BOTTOM = 20, LEFT = 66, RIGHT = 4;
 const GAP_MS = 5000;
+/** Process scans can be 5 s apart. */
+export const SCAN_GAP_MS = 12_500;
 
 function niceMax(v: number, unit: number) {
   const scale = unit ** Math.max(0, Math.floor(Math.log(Math.max(v, 1)) / Math.log(unit)));
@@ -66,7 +70,7 @@ function thin<P extends Timed>(points: P[], minutes: number, n: number) {
   const slot = (p: P) => Math.floor((p.t * n) / (minutes * 60_000));
   return points.filter((p, i) => i === points.length - 1 || slot(p) !== slot(points[i + 1]));
 }
-const gapFor = (minutes: number, n: number) => Math.max(GAP_MS, ((minutes * 60_000) / n) * 2.5);
+const gapFor = (minutes: number, n: number, least = GAP_MS) => Math.max(least, ((minutes * 60_000) / n) * 2.5);
 
 function linePath<P extends Timed>(points: P[], get: Series<P>["get"], x: (t: number) => number, y: (v: number) => number, gap: number) {
   let d = "", last = -Infinity;
@@ -93,7 +97,7 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
   const max = props.max ?? niceMax(peak, unit);
   const x = (t: number) => LEFT + ((t - start) / (end - start || 1)) * (width - LEFT - RIGHT);
   const y = (v: number) => TOP + (1 - Math.min(v, max) / max) * (H - TOP - BOTTOM);
-  const gap = gapFor(minutes, PLOTTED);
+  const gap = gapFor(minutes, PLOTTED, props.gap);
 
   const nearest = (t: number) =>
     visible.reduce<P | null>((best, p) => (!best || Math.abs(p.t - t) < Math.abs(best.t - t) ? p : best), null);
@@ -213,7 +217,7 @@ export const Sparkline = memo(function Sparkline({ read, minutes, floor, label }
     const end = points[points.length - 1].t, start = end - minutes * 60_000;
     const peak = Math.max(0, ...points.map((p) => p.v ?? 0));
     const x = (t: number) => ((t - start) / (end - start)) * 100;
-    const d = linePath(points, (p) => p.v, x, (v) => 100 - (v / Math.max(floor, peak)) * 100, GAP_MS);
+    const d = linePath(points, (p) => p.v, x, (v) => 100 - (v / Math.max(floor, peak)) * 100, SCAN_GAP_MS);
     const first = points.find((p) => p.v != null);
     const area = first && fillMode() !== "never" && !d.slice(1).includes("M") ? `${d}L100 100L${x(first.t)} 100Z` : null;
     return { d, area, text: label(points[points.length - 1].v ?? 0, peak) };

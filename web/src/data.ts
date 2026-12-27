@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { KEEP_MS, ProcHistory } from "./history";
+import { ProcHistory } from "./history";
 import { type Prefs, bytes, pct, temp } from "./prefs";
+import { serverChanged } from "./server";
 
 export interface Point {
   t: number;
@@ -88,8 +89,9 @@ function combine({ seconds, fine }: Kept, recent: number) {
  * `every` is seconds between screen updates; samples in between are kept, not lost.
  * Below 1, the backend is asked to measure that often. Longer ranges than a minute
  * have no room to show that, so they only get the newest sub-second points.
+ * `keep` is minutes of history.
  */
-export function useLive(paused: boolean, every: number, range: number) {
+export function useLive(paused: boolean, every: number, range: number, keep: number) {
   const [kept, setKept] = useState<Kept>({ seconds: [], fine: [] });
   const points = useMemo(() => combine(kept, range > 1 ? 1000 : FINE_MS), [kept, range]);
   const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -111,7 +113,7 @@ export function useLive(paused: boolean, every: number, range: number) {
     const due = (last: number) => Date.now() - last >= every * 1000 - Math.min(300, every * 300);
 
     const add = ({ seconds, fine }: Kept) =>
-      setKept((old) => ({ seconds: extend(old.seconds, seconds, KEEP_MS), fine: extend(old.fine, fine, FINE_MS) }));
+      setKept((old) => ({ seconds: extend(old.seconds, seconds, keep * 60_000), fine: extend(old.fine, fine, FINE_MS) }));
 
     const open = () => {
       if (source || closed) return;
@@ -119,11 +121,13 @@ export function useLive(paused: boolean, every: number, range: number) {
       lastSeen = Date.now();
       source = new EventSource(every < 1 ? `/api/stream?every=${Math.max(0, Math.round(every * 1000))}` : "/api/stream");
       source.onopen = () => {
+        serverChanged(); // it may have restarted
         fetch("/api/history")
           .then((r) => r.json())
           .then((h: Point[]) => { if (!closed) { past = h; drawn = 0; } })
           .catch(() => {}); // live samples still arrive without it
       };
+      source.addEventListener("config", serverChanged);
       source.addEventListener("tick", (e) => {
         const m = JSON.parse(e.data) as { point: Point; snap: Snapshot };
         lastSeen = Date.now();
@@ -168,7 +172,7 @@ export function useLive(paused: boolean, every: number, range: number) {
       document.removeEventListener("visibilitychange", visibility);
       close();
     };
-  }, [paused, every, history]);
+  }, [paused, every, keep, history]); // connecting again also fetches a longer history
 
   return { points, snap, procs, history, status };
 }

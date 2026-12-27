@@ -11,9 +11,11 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
     cargo test          # backend tests (needs web/dist, so build the UI first)
     cd web && npm run dev   # UI with hot reload, using the running service's data
 
-- `src/sample.rs` reads the system; `src/main.rs` serves it.
-- `GET /api/history` returns the last 15 minutes; `GET /api/stream` is live
-  server-sent events (`tick` every second, `procs` about every two).
+- `src/sample.rs` reads the system; `src/main.rs` serves it; `src/config.rs` has
+  the server options.
+- `GET /api/history` returns the last 15 minutes, or more if configured;
+  `GET /api/stream` is live server-sent events (`tick` every second, `procs` about
+  every two, `config` when a server option changes).
 - `GET /api/stream?every=250` sends a `tick` every 250 ms, and `every=500` every
   500 ms; other values get the nearest of 250, 500 and 1000 that isn't faster.
   CPU, memory, disk and network are measured that often, and the rest stays at
@@ -36,7 +38,8 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
 - The main screen is a grid: **Edit layout** moves, resizes, adds and removes
   panels. **Choose disks** on `/disk` hides disks from the storage lists, by where
   they are mounted; new ones appear by default. Layout and settings are kept per
-  browser and can be exported.
+  browser and can be exported. The **Server** section of Settings is the
+  exception: it applies to every viewer.
 - History is in memory and restarts empty. Processes are only scanned while
   someone has the page open, but how many there are is recorded all the time.
   Per-process graphs are collected in the browser, so they start when the page
@@ -46,6 +49,43 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
   not supported. Other users' processes need root to read.
 - There is no login, and command lines are visible. It listens on localhost
   only and refuses unknown hostnames; see `vitals --help` before changing that.
+
+## Server options
+
+These go in `$XDG_CONFIG_HOME/vitals/config.toml` (usually
+`~/.config/vitals/config.toml`), or the file given with `--config PATH`. The file
+is optional, and so is everything in it:
+
+```toml
+listen = "127.0.0.1:40300"
+allow_hosts = []        # extra hostnames browsers may use, without ports
+page_editing = true     # may the Settings page change the options below?
+
+history_minutes = 15    # 15, 30 or 60
+process_seconds = 2     # time between process scans: 2, 3 or 5
+
+[defaults]              # for browsers where nothing has been changed yet
+theme = "dark"          # names and values as in an exported settings file
+```
+
+- Flags override the file: `--listen`, `--allow-host` (replaces the whole list),
+  `--page-editing on|off`, `--history-minutes` and `--process-seconds`.
+- The Settings page can change `history_minutes`, `process_seconds` and
+  `[defaults]`, which apply at once. Everything else, and any edit made by hand,
+  needs `systemctl --user restart vitals`. A save also picks up hand edits to
+  those three.
+- **Anyone who can open the page can change those three**, as there is no login.
+  That includes other users of the same machine. `page_editing = false` turns it
+  off. Left out, it is on only when listening on a loopback address with no extra
+  hostnames. If a proxy makes the page public some other way, turn it off.
+- The address, the hostnames and `page_editing` can't be changed from the page.
+- Saving keeps comments and symlinks, and refuses when it can't.
+- A mistake in the file stops Vitals at startup with the file and line; see
+  `journalctl --user -u vitals`. The service then stays down until it is fixed
+  and started again.
+- History uses at most about 32 MB, so a machine with very many sensors or
+  interfaces may keep less than 30 or 60 minutes. Graphs of single processes
+  always cover up to 15 minutes.
 
 ## Licence
 

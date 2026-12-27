@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DEFAULT_LAYOUT, type Item } from "./layout";
 
 export const COLUMN_NAMES = {
@@ -61,16 +61,33 @@ export function clean(saved: unknown): Prefs {
   return p;
 }
 
-export function usePrefs() {
-  const [prefs, setPrefs] = useState<Prefs>(() => {
-    try {
-      return clean(JSON.parse(localStorage.getItem("vitals") ?? "{}"));
-    } catch {
-      return DEFAULTS;
-    }
-  });
+const RANGES = [1, 5, 15, 30, 60];
+/** Time ranges the server keeps enough history for. */
+export const ranges = (keep: number) => RANGES.filter((m) => m <= keep);
+
+const stored = (key: string): unknown => {
+  try { return JSON.parse(localStorage.getItem(key) ?? "null"); } catch { return null; }
+};
+const store = (key: string, value: unknown) => {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private window */ }
+};
+let base = DEFAULTS;
+/** The server's defaults, or the built-in ones where it has none. */
+export const defaultPrefs = () => base;
+
+/** Nothing is saved until something is changed, so untouched browsers follow the server's defaults. */
+export function usePrefs(server: Record<string, unknown> | undefined, keep: number) {
+  const [saved, setSaved] = useState<Prefs | null>(() => { const s = stored("vitals"); return s ? clean(s) : null; });
+  // The last known defaults, also read by theme.js, avoid a flash of other colours.
+  const defaults = useMemo(() => clean(server ?? stored("vitals-defaults")), [server]);
+  base = defaults;
+  useEffect(() => { if (server) store("vitals-defaults", server); }, [server]);
+  useEffect(() => { if (saved) store("vitals", saved); }, [saved]);
+  const prefs = useMemo(() => {
+    const p = saved ?? defaults;
+    return p.range > keep ? { ...p, range: keep } : p;
+  }, [saved, defaults, keep]);
   useEffect(() => {
-    try { localStorage.setItem("vitals", JSON.stringify(prefs)); } catch { /* private window */ }
     const media = matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
       const root = document.documentElement;
@@ -85,7 +102,7 @@ export function usePrefs() {
     media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
   }, [prefs]);
-  return [prefs, (p: Partial<Prefs>) => setPrefs((old) => ({ ...old, ...p }))] as const;
+  return [prefs, (p: Partial<Prefs>) => setSaved((old) => ({ ...(old ?? defaults), ...p }))] as const;
 }
 export type SetPrefs = (p: Partial<Prefs>) => void;
 

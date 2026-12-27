@@ -6,19 +6,22 @@ import { Settings } from "./Settings";
 import { CopyReadings } from "./copy";
 import { type Status, useLive } from "./data";
 import { Detail } from "./panels";
-import { configure, usePrefs } from "./prefs";
+import { configure, ranges, usePrefs } from "./prefs";
 import { Link, PAGES, type Page, usePage } from "./router";
+import { useServer } from "./server";
 
 const STATUS: Record<Status, string> = { connecting: "Connecting", live: "Live", lost: "Connection lost", paused: "Paused" };
 /** Pages that end with the process list, and the column that matters there. */
 const PROCESS_SORT: Partial<Record<Page, SortKey>> = { cpu: "cpu", memory: "rss", disk: "read", processes: "cpu" };
 
 export function App() {
-  const [prefs, set] = usePrefs();
+  const server = useServer();
+  const keep = server?.history_minutes ?? 15;
+  const [prefs, set] = usePrefs(server?.defaults, keep);
   const [paused, setPaused] = useState(false);
   const [editing, setEditing] = useState(false);
   const page = usePage();
-  const { points, snap, procs, history, status } = useLive(paused, prefs.refresh, prefs.range);
+  const { points, snap, procs, history, status } = useLive(paused, prefs.refresh, prefs.range, keep);
   configure(prefs, snap?.cores.length ?? 1);
 
   useEffect(() => { if (page) setEditing(false); }, [page]);
@@ -40,7 +43,7 @@ export function App() {
           <span className={`status ${status}`} role="status"><i />{STATUS[status]}</span>
           {page !== "settings" && (
             <div className="segmented" role="group" aria-label="Time range">
-              {[1, 5, 15].map((m) => <button key={m} aria-pressed={prefs.range === m} onClick={() => set({ range: m })}>{m} min</button>)}
+              {ranges(keep).map((m) => <button key={m} aria-pressed={prefs.range === m} onClick={() => set({ range: m })}>{m} min</button>)}
             </div>
           )}
           {page !== "settings" && <button className="btn" onClick={() => setPaused(!paused)}>{paused ? "Resume" : "Pause"}</button>}
@@ -49,7 +52,7 @@ export function App() {
         </div>
       </header>
       <main className={status === "lost" ? "stale" : ""}>
-        {page === "settings" ? <Settings prefs={prefs} set={set} />
+        {page === "settings" ? <Settings prefs={prefs} set={set} server={server} />
           : !view ? <p className="empty">{status === "lost" ? "Can't reach the vitals service. Retrying…" : "Waiting for the first sample…"}</p>
           : !page ? <Home key={String(editing)} {...view} prefs={prefs} set={set} editing={editing} setEditing={setEditing} />
           : (

@@ -2,9 +2,9 @@ import { X } from "lucide-react";
 import { type KeyboardEvent, useMemo, useState } from "react";
 import GridLayout, { useContainerWidth } from "react-grid-layout";
 import "react-grid-layout/css/styles.css";
-import { COLS, DEFAULT_LAYOUT, type Item, nudge } from "./layout";
+import { COLS, type Item, nudge } from "./layout";
 import { Alerts, PANELS, type ViewProps } from "./panels";
-import type { Prefs, SetPrefs } from "./prefs";
+import { type Prefs, type SetPrefs, defaultPrefs } from "./prefs";
 
 const GAP = 10;
 const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -57,7 +57,7 @@ export function Home({ prefs, set, editing, setEditing, ...view }: ViewProps & {
             <option value="">{hidden.length ? "Add panel" : "All panels added"}</option>
             {hidden.map((id) => <option key={id} value={id}>{PANELS[id].name}</option>)}
           </select>
-          <button className="btn" onClick={() => set({ layout: DEFAULT_LAYOUT })}>Reset</button>
+          <button className="btn" onClick={() => set({ layout: defaultPrefs().layout })}>Reset</button>
           <button className="btn" onClick={() => { set({ layout: before }); setEditing(false); }}>Cancel</button>
           <button className="btn primary" onClick={() => setEditing(false)}>Done</button>
         </div>

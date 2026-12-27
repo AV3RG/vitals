@@ -74,7 +74,8 @@ main.stale { opacity: 0.55; }
 .segmented { display: inline-flex; height: 28px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); overflow: hidden; }
 .segmented button { padding: 0 10px; color: var(--muted); white-space: nowrap; }
 .segmented button + button { border-left: 1px solid var(--line); }
-.segmented button:hover { color: var(--ink); }
+.segmented button:hover:enabled { color: var(--ink); }
+.segmented button:disabled { cursor: default; }
 .segmented button[aria-pressed="true"] { background: var(--hover); color: var(--ink); font-weight: 500; }
 .segmented button:focus-visible { outline-offset: -2px; }
 .segmented.fill { display: flex; }
@@ -252,6 +253,7 @@ code { display: block; font: 0.92em/1.5 var(--mono); overflow-wrap: anywhere; }
 @media (max-width: 720px) {
   .topbar { flex-wrap: wrap; gap: 8px; padding: 8px 16px; }
     .status { font-size: 0; margin-right: 0; gap: 0; }
+  .actions { flex-wrap: wrap; }
   main { padding: 12px 16px; }
   .panels.three, .panels.two { grid-template-columns: minmax(0, 1fr); }
   .counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -294,6 +296,7 @@ a.btn:hover { text-decoration: none; }
 .setting > div:first-child { flex: 1 1 180px; }
 .setting b { font-weight: 500; }
 .setting p { color: var(--muted); }
+.server-note { padding-bottom: 9px; }
 .control { display: flex; align-items: center; gap: 8px; }
 .control .checks { grid-template-columns: 1fr 1fr; }
 output { min-width: 3.6em; text-align: right; font-variant-numeric: tabular-nums; }
