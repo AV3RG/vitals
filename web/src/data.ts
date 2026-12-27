@@ -56,6 +56,8 @@ export interface Proc {
   pid: number; ppid: number; name: string; cmd: string; cwd: string | null; user: string;
   state: string; cpu: number; rss: number; swap: number; threads: number; nice: number;
   read: number | null; write: number | null; age: number; start: number;
+  /** Bytes since the process started; null means not readable. */
+  read_total: number | null; write_total: number | null;
   /** Awake GPUs it uses; null means not readable. */
   gpus: { id: string; busy: number | null; vram: number | null }[] | null;
 }
@@ -104,7 +106,7 @@ export function useLive(paused: boolean, every: number, range: number) {
     let source: EventSource | null = null;
     let closed = false;
     let lastSeen = Date.now();
-    let waiting: Kept = { seconds: [], fine: [] };
+    let waiting: Kept = { seconds: [], fine: [] }, past: Point[] = [];
     let drawn = 0, drawnProcs = 0;
     const due = (last: number) => Date.now() - last >= every * 1000 - Math.min(300, every * 300);
 
@@ -119,7 +121,7 @@ export function useLive(paused: boolean, every: number, range: number) {
       source.onopen = () => {
         fetch("/api/history")
           .then((r) => r.json())
-          .then((h: Point[]) => { if (!closed && h.length) add({ seconds: h, fine: [] }); })
+          .then((h: Point[]) => { if (!closed) { past = h; drawn = 0; } })
           .catch(() => {}); // live samples still arrive without it
       };
       source.addEventListener("tick", (e) => {
@@ -129,8 +131,12 @@ export function useLive(paused: boolean, every: number, range: number) {
         setStatus("live");
         if (!due(drawn)) return;
         drawn = Date.now();
-        add(waiting);
-        waiting = { seconds: [], fine: [] };
+        // History waits for a tick, so the last of `points` is the same reading as `snap`.
+        const early = (p: Point) => p.t <= m.point.t;
+        if (past.length) add({ seconds: past.filter(early), fine: [] });
+        past = [];
+        add({ ...waiting, seconds: waiting.seconds.filter(early) });
+        waiting = { seconds: waiting.seconds.filter((p) => !early(p)), fine: [] };
         setSnap(m.snap);
       });
       // Only sent when ticks come faster: the average of each whole second.
@@ -214,7 +220,10 @@ export function diagnose(s: Snapshot, points: Point[], limits: Prefs): Finding[]
     add("warning", "CPU is maxed out", `Averaging ${pct(busy)} busy over the last minute, with a load of ${s.load[0]} on ${s.cores.length} threads.`);
   for (const m of s.mounts) {
     const p = (m.used / m.total) * 100;
-    if (p > limits.alertStorage) add(p > 96 ? "critical" : "warning", `${m.path} is almost full`, `${bytes(m.total - m.used)} left of ${bytes(m.total)}.`);
+    const hidden = limits.hiddenMounts.includes(m.path);
+    if (p > limits.alertStorage && (!hidden || limits.alertHidden))
+      add(p > 96 ? "critical" : "warning", `${m.path} is almost full`,
+        `${bytes(m.total - m.used)} left of ${bytes(m.total)}.${hidden ? " This disk is hidden. Warnings for hidden disks can be turned off on the disk page." : ""}`);
   }
   if (s.battery?.status === "Discharging" && s.battery.percent < 20)
     add(s.battery.percent < 8 ? "critical" : "warning", "Battery is low", `${s.battery.percent}% left.`);
