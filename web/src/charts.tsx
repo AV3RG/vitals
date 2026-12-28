@@ -100,6 +100,7 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
   const max = props.max ?? niceMax(peak, unit);
   const x = (t: number) => LEFT + ((t - start) / (end - start || 1)) * (width - LEFT - RIGHT);
   const y = (v: number) => TOP + (1 - Math.min(v, max) / max) * (H - TOP - BOTTOM);
+  const plotWidth = width - LEFT - RIGHT;
   const gap = gapFor(minutes, PLOTTED, props.gap);
 
   const nearest = (t: number) =>
@@ -154,33 +155,31 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
               ))}
               <text className="tick" x={LEFT} y={H - 5}>−{minutes} min</text>
               <text className="tick" x={width - RIGHT} y={H - 5} textAnchor="end">Now</text>
-              {/* Its own box, to clip the lines at both edges. */}
-              <svg x={LEFT} width={width - LEFT - RIGHT + 1} height={H} viewBox={`${LEFT} 0 ${width - LEFT - RIGHT + 1} ${H}`}>
-                <Glide end={end} perMs={(width - LEFT - RIGHT) / (minutes * 60_000)} max={max} base={y(0)} grain={0.5} hold={hover != null}>
-                  {series.map((s) => {
-                    const d = linePath(plotted, s.get, x, y, gap);
-                    const whole = plotted.length > 1 && s.get(plotted[0]) != null && s.get(plotted[plotted.length - 1]) != null && !d.slice(1).includes("M");
-                    return (
-                      <g key={s.label} style={{ color: `var(--series-${s.slot})` }}>
-                        {(fillMode() === "always" || (fillMode() === "auto" && series.length === 1)) && whole && (
-                          <path d={`${d}L${x(end)} ${y(0)}L${x(plotted[0].t)} ${y(0)}Z`} fill="currentColor" opacity={0.1} />
-                        )}
-                        <path d={d} className="line" />
-                      </g>
-                    );
-                  })}
-                </Glide>
-              </svg>
-              {hover && (
-                <>
-                  <line className="cross" x1={x(hover.t)} x2={x(hover.t)} y1={TOP} y2={H - BOTTOM} />
-                  {series.map((s) => s.get(hover) != null && (
-                    <circle key={s.label} className="dot" cx={x(hover.t)} cy={y(s.get(hover)!)} r={4}
-                      style={{ fill: `var(--series-${s.slot})` }} />
-                  ))}
-                </>
-              )}
             </svg>
+            <Glide end={end} span={minutes * 60_000} max={max} base={y(0)} grain={50 / plotWidth} hold={hover != null}
+              viewBox={`${LEFT} 0 ${plotWidth + 1} ${H}`} style={{ left: LEFT, width: plotWidth + 1, height: H }}>
+              {series.map((s) => {
+                const d = linePath(plotted, s.get, x, y, gap);
+                const whole = plotted.length > 1 && s.get(plotted[0]) != null && s.get(plotted[plotted.length - 1]) != null && !d.slice(1).includes("M");
+                return (
+                  <g key={s.label} style={{ color: `var(--series-${s.slot})` }}>
+                    {(fillMode() === "always" || (fillMode() === "auto" && series.length === 1)) && whole && (
+                      <path d={`${d}L${x(end)} ${y(0)}L${x(plotted[0].t)} ${y(0)}Z`} fill="currentColor" opacity={0.1} />
+                    )}
+                    <path d={d} className="line" />
+                  </g>
+                );
+              })}
+            </Glide>
+            {hover && (
+              <svg className="marks" width={width} height={H} aria-hidden="true">
+                <line className="cross" x1={x(hover.t)} x2={x(hover.t)} y1={TOP} y2={H - BOTTOM} />
+                {series.map((s) => s.get(hover) != null && (
+                  <circle key={s.label} className="dot" cx={x(hover.t)} cy={y(s.get(hover)!)} r={4}
+                    style={{ fill: `var(--series-${s.slot})` }} />
+                ))}
+              </svg>
+            )}
             {hover && (
               <div className="tip" style={x(hover.t) > width / 2 ? { right: width - x(hover.t) + 12 } : { left: x(hover.t) + 12 }}>
                 <small>{clock(hover.t)}</small>
@@ -257,7 +256,7 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
   const hover = hoverT == null ? null
     : visible.reduce<Point | null>((best, p) => (!best || Math.abs(p.t - hoverT) < Math.abs(best.t - hoverT) ? p : best), null);
   const show = (v: number | null | undefined) => (v == null ? "–" : format(v));
-  const move = (e: PointerEvent<SVGSVGElement>) => {
+  const move = (e: PointerEvent<HTMLElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
     setHoverT(start + ((e.clientX - box.left) / box.width) * (end - start));
   };
@@ -280,15 +279,14 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
                 {note && !hover && <span className="dim">{note}</span>}
                 <b>{hover ? show(now) : <Live value={now} format={format} />}</b>
               </div>
-              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`${name}, now ${show(now)}`}
-                onPointerMove={move} onPointerLeave={() => setHoverT(null)}>
-                <line className="grid" x1={0} x2={100} y1={50} y2={50} />
-                <Glide end={end} perMs={100 / (minutes * 60_000)} max={max - min} base={100} grain={0.15} hold={hover != null}>
+              <div className="frame" role="img" aria-label={`${name}, now ${show(now)}`} onPointerMove={move} onPointerLeave={() => setHoverT(null)}>
+                <svg viewBox="0 0 100 100" preserveAspectRatio="none"><line className="grid" x1={0} x2={100} y1={50} y2={50} /></svg>
+                <Glide end={end} span={minutes * 60_000} max={max - min} base={100} grain={0.15} hold={hover != null} viewBox="0 0 100 100">
                   {whole && fillMode() !== "never" && <path d={`${d}L100 100L${x(plotted[0].t)} 100Z`} className="area" />}
                   <path d={d} className="line" />
                 </Glide>
-                {hover && <line className="cross" x1={x(hover.t)} x2={x(hover.t)} y1={0} y2={100} />}
-              </svg>
+                {hover && <svg viewBox="0 0 100 100" preserveAspectRatio="none"><line className="cross" x1={x(hover.t)} x2={x(hover.t)} y1={0} y2={100} /></svg>}
+              </div>
               {values.length > 0 && <p>Low {format(Math.min(...values))}, high {format(Math.max(...values))}</p>}
             </li>
           );

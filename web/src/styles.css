@@ -138,6 +138,9 @@ h2 a { color: inherit; }
 .legend b { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
 .plot { position: relative; height: var(--chart-h); }
 .plot svg { position: absolute; inset: 0; touch-action: pan-y; }
+.glide { position: absolute; top: 0; overflow: hidden; contain: strict; pointer-events: none; }
+.glide > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; will-change: transform; }
+.plot .marks { pointer-events: none; }
 .plot .grid { stroke: var(--line); }
 .plot .axis, .cross { stroke: var(--axis); }
 .line { fill: none; stroke: currentColor; stroke-width: var(--stroke); stroke-linejoin: round; stroke-linecap: round; }
@@ -173,12 +176,14 @@ span.num > :first-child, .num::after { grid-area: 1 / 1; }
 .parts b { font-weight: 500; }
 .parts dd { font-variant-numeric: tabular-nums; }
 .small { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-.small div { display: flex; gap: 10px; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+.small li > div:first-child { display: flex; gap: 10px; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
 .small b { margin-left: auto; font-weight: 500; }
 .small p { color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
 .small.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.small svg { display: block; width: 100%; height: 72px; border: 1px solid var(--line); color: var(--series-1); touch-action: pan-y; }
-.small.three svg { height: 110px; }
+.frame { position: relative; height: 72px; border: 1px solid var(--line); color: var(--series-1); touch-action: pan-y; }
+.frame > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+.frame > .glide { clip-path: inset(0 calc(100% - round(down, 100%, 1px)) 0 -1px); } /* or a part pixel would be drawn over the border */
+.small.three .frame { height: 110px; }
 .small :is(.line, .grid, .cross) { vector-effect: non-scaling-stroke; }
 .small .grid { stroke: var(--line); }
 .small .area { fill: currentColor; opacity: 0.12; }
