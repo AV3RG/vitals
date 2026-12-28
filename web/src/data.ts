@@ -30,7 +30,10 @@ export interface Iface {
   ipv4: string[]; ipv6: string[]; since: number;
 }
 export interface Gpu {
-  id: string; name: string; supported: boolean; asleep: boolean; busy: number | null;
+  id: string; name: string; supported: boolean; asleep: boolean;
+  /** Run by NVIDIA's own driver. Resting is awake, but not read so that a GPU can fall asleep. */
+  nvidia?: boolean; resting?: boolean;
+  busy: number | null;
   vram_used: number | null; vram_total: number | null; gtt_used: number | null; gtt_total: number | null;
   watts: number | null; watts_limit: number | null; core_mhz: number | null; mem_mhz: number | null;
   temp: number | null; temp_hotspot: number | null; temp_mem: number | null;
@@ -60,7 +63,7 @@ export interface Proc {
   /** Bytes since the process started; null means not readable. */
   read_total: number | null; write_total: number | null;
   /** Awake GPUs it uses; null means not readable. */
-  gpus: { id: string; busy: number | null; vram: number | null }[] | null;
+  gpus: { id: string; busy: number | null; vram: number | null; /** The driver gives no busy figure. */ memory_only?: boolean }[] | null;
 }
 export type Status = "connecting" | "live" | "lost" | "paused";
 
@@ -182,7 +185,7 @@ export const ifaceRate = (i: Pick<Iface, "name" | "since">, p: Point, dir: 0 | 1
   p.net[i.name]?.[dir] ?? (p.t >= i.since ? 0 : null);
 
 const CHIPS: [RegExp, string][] = [
-  [/^(k10temp|zenpower|coretemp)/, "CPU"], [/^(amdgpu|radeon|nouveau|xe|i915)/, "Graphics"], [/^(nvme|drivetemp)/, "SSD"],
+  [/^(k10temp|zenpower|coretemp)/, "CPU"], [/^(amdgpu|radeon|nouveau|nvidia|xe|i915)/, "Graphics"], [/^(nvme|drivetemp)/, "SSD"],
   [/^(mt7|iwlwifi|ath|rtw)/, "Wi-Fi"], [/^acpitz/, "System"], [/^BAT/, "Battery"],
 ];
 const PARTS: Record<string, string> = { junction: "hotspot", mem: "memory" };

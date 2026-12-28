@@ -27,15 +27,19 @@ const VIEWS = [["none", "List"], ["tree", "Tree"], ["app", "By app"], ["folder",
 const plus = (a: number | null, b: number | null) => (a == null ? b : b == null ? a : a + b);
 const none = <span className="dim">–</span>;
 const io = (v: number | null, format = rate) => (v == null ? <span className="dim" title="Needs root to read">n/a</span> : v ? format(v) : none);
+/** With memory known, a missing figure isn't about permission. */
+const gpuBusy = (busy: number | null, vram: number | null) =>
+  busy == null && vram != null ? <span className="dim" title="The driver doesn't report this">n/a</span> : io(busy, pct);
 const CELLS: Record<ValueColumn, (r: Row) => ReactNode> = {
   cpu: (r) => procCpu(r.cpu), rss: (r) => bytes(r.rss), swap: (r) => (r.swap ? bytes(r.swap) : none),
   read: (r) => io(r.read), write: (r) => io(r.write),
-  read_total: (r) => io(r.read_total, bytes), write_total: (r) => io(r.write_total, bytes), gpu: (r) => io(r.gpu, pct), vram: (r) => io(r.vram, bytes), threads: (r) => r.threads,
+  read_total: (r) => io(r.read_total, bytes), write_total: (r) => io(r.write_total, bytes), gpu: (r) => gpuBusy(r.gpu, r.vram), vram: (r) => io(r.vram, bytes), threads: (r) => r.threads,
   user: (r) => r.user ?? none, nice: (r) => r.nice ?? none, age: (r) => (r.age == null ? none : duration(r.age)),
 };
 
 const command = (p: Proc) => p.cmd || (isKernel(p) ? "[kernel thread]" : p.state === "Z" ? "[ended, waiting for its parent to clear it]" : "[no command]");
-const gpuSum = (p: Proc, k: "busy" | "vram") => p.gpus && p.gpus.reduce((sum, g) => sum + (g[k] ?? 0), 0);
+const gpuSum = (p: Proc, k: "busy" | "vram") =>
+  p.gpus && (k === "busy" && p.gpus.length && p.gpus.every((g) => g.memory_only) ? null : p.gpus.reduce((sum, g) => sum + (g[k] ?? 0), 0));
 const single = (p: Proc, depth = 0): Row => ({ ...p, gpu: gpuSum(p, "busy"), vram: gpuSum(p, "vram"), key: String(p.pid), cmd: command(p), count: 1, depth, members: [procId(p)] });
 
 function add(r: Row, p: Proc) {
@@ -336,7 +340,7 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
                   ["State", STATES[detail.state] ?? detail.state], ["CPU", procCpu(detail.cpu)],
                   ["Memory", bytes(detail.rss)], ["Swap", bytes(detail.swap)], ["Threads", detail.threads],
                   ["Total read", io(detail.read_total, bytes)], ["Total written", io(detail.write_total, bytes)],
-                  ["GPU", io(gpuSum(detail, "busy"), pct)], ["Video memory", io(gpuSum(detail, "vram"), bytes)],
+                  ["GPU", gpuBusy(gpuSum(detail, "busy"), gpuSum(detail, "vram"))], ["Video memory", io(gpuSum(detail, "vram"), bytes)],
                   ["Niceness", detail.nice], ["Running for", duration(detail.age)],
                 ] as const).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
               </dl>

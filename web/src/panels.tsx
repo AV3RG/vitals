@@ -205,7 +205,7 @@ function GraphicsAndBattery({ snap }: { snap: Snapshot }) {
           {snap.gpus.map((g) => (
             <tr key={g.id}>
               <td>{g.name}</td>
-              <td className="n">{g.asleep ? <span className="dim">Asleep</span> : <>
+              <td className="n">{g.asleep || g.resting ? <span className="dim">{g.asleep ? "Asleep" : "Not read"}</span> : <>
                 {g.busy != null && pct(g.busy)}
                 {g.vram_used != null && g.vram_total != null && <span className="dim"> {bytes(g.vram_used)} of {bytes(g.vram_total)}</span>}
               </>}</td>
@@ -344,11 +344,13 @@ const both = (used: number | null, total: number | null, format = bytes) => used
 const maybe = (v: number | null, format: (v: number) => string) => v != null && format(v);
 
 const GPU_NOTE = "GPU is the busiest engine, such as 3D or video. Something shared by several processes counts once.";
+const NVIDIA_NOTE = "NVIDIA's driver doesn't say reliably how busy each process keeps the GPU, so only memory is shown.";
 function GpuProcesses({ gpu, procs }: { gpu: Gpu; procs: Proc[] | null }) {
   // The last scan can be from just before it fell asleep.
-  const users = (gpu.asleep ? [] : procs ?? []).flatMap((p) => p.gpus?.filter((g) => g.id === gpu.id).map((g) => ({ ...g, pid: p.pid, name: p.name })) ?? [])
+  const users = (gpu.asleep || gpu.resting ? [] : procs ?? []).flatMap((p) => p.gpus?.filter((g) => g.id === gpu.id).map((g) => ({ ...g, pid: p.pid, name: p.name })) ?? [])
     .sort((a, b) => (b.busy ?? 0) - (a.busy ?? 0) || (b.vram ?? 0) - (a.vram ?? 0));
-  const hidden = (procs ?? []).filter((p) => !p.gpus && !isKernel(p)).length;
+  // NVIDIA's driver lists everyone's processes.
+  const hidden = gpu.nvidia ? 0 : (procs ?? []).filter((p) => !p.gpus && !isKernel(p)).length;
   const rows = users.slice(0, 10);
   return (
     <section className="panel table-panel">
@@ -356,12 +358,12 @@ function GpuProcesses({ gpu, procs }: { gpu: Gpu; procs: Proc[] | null }) {
       {rows.length > 0 && (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Name</th><th className="n">GPU</th><th className="n">Video memory</th></tr></thead>
+            <thead><tr><th>Name</th>{!gpu.nvidia && <th className="n">GPU</th>}<th className="n">Video memory</th></tr></thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.pid}>
                   <td>{r.name} <span className="pid">{r.pid}</span></td>
-                  <td className="n">{r.busy == null ? <span className="dim">–</span> : pct(r.busy)}</td>
+                  {!gpu.nvidia && <td className="n">{r.busy == null ? <span className="dim">–</span> : pct(r.busy)}</td>}
                   <td className="n">{r.vram == null ? <span className="dim">–</span> : bytes(r.vram)}</td>
                 </tr>
               ))}
@@ -369,11 +371,11 @@ function GpuProcesses({ gpu, procs }: { gpu: Gpu; procs: Proc[] | null }) {
           </table>
         </div>
       )}
-      {!rows.length && <p className="empty">{gpu.asleep ? "Not checked while the GPU is asleep." : !procs ? "Scanning processes…" : hidden ? "None that can be read." : "None right now."}</p>}
-      {!gpu.asleep && procs && (
+      {!rows.length && <p className="empty">{gpu.asleep ? "Not checked while the GPU is asleep." : gpu.resting ? "Not checked, so that idle GPUs can sleep." : !procs ? "Scanning processes…" : hidden ? "None that can be read." : gpu.nvidia ? "None reported by the driver." : "None right now."}</p>}
+      {!gpu.asleep && !gpu.resting && procs && (
         <footer>
           <span>
-            {users.length > rows.length && `Showing ${rows.length} of ${users.length}. `}{GPU_NOTE}
+            {users.length > rows.length && `Showing ${rows.length} of ${users.length}. `}{gpu.nvidia ? NVIDIA_NOTE : GPU_NOTE}
             {hidden > 0 && ` Processes not listed because they need root to read: ${hidden.toLocaleString()}.`}
           </span>
         </footer>
@@ -395,7 +397,7 @@ function GpuDetail({ gpu, points, minutes, procs }: Pick<ViewProps, "points" | "
     <section className="gpu">
       <h2>{gpu.name}</h2>
       <Facts items={[
-        ["State", asleep ? "Asleep to save power" : "Awake"],
+        ["State", asleep ? "Asleep to save power" : gpu.resting ? "Awake, but left unread so that idle GPUs can sleep" : "Awake"],
         ["Load", maybe(now("busy"), pct)],
         ["Video memory", both(gpu.vram_used, gpu.vram_total)],
         ["Shared memory", both(gpu.gtt_used, gpu.gtt_total)],
@@ -413,7 +415,9 @@ function GpuDetail({ gpu, points, minutes, procs }: Pick<ViewProps, "points" | "
         </div>
       )}
       {gpu.supported && <GpuProcesses gpu={gpu} procs={procs} />}
-      {!gpu.supported && <p className="dim">This GPU's driver doesn't provide readings that Vitals can show.</p>}
+      {!gpu.supported && <p className="dim">{gpu.nvidia
+        ? "NVIDIA's driver isn't answering, or its NVML library is missing. After a driver update, restart the machine. Vitals tries again every minute."
+        : "This GPU's driver doesn't provide readings that Vitals can show."}</p>}
     </section>
   );
 }
