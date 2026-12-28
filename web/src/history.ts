@@ -1,7 +1,9 @@
 import type { Proc } from "./data";
 
-export const KEEP_MS = 15 * 60_000;
-/** A process sample arrives about every 2 s, so this is a little over 15 minutes. */
+/** Stays 15 minutes when the server keeps more: this costs memory for every process. */
+export const PROC_MINUTES = 15;
+const KEEP_MS = PROC_MINUTES * 60_000;
+/** A process sample arrives every 2 s or slower, so this is a little over 15 minutes. */
 const SLOTS = 480;
 
 export interface ProcPoint { t: number; cpu: number | null; rss: number | null; read: number | null; write: number | null }
@@ -18,7 +20,21 @@ export const GROUPS = {
 };
 export type Grouping = keyof typeof GROUPS;
 const GROUPINGS = Object.keys(GROUPS) as Grouping[];
-interface Track { cpu: Float32Array; rss: Float32Array; read: Float32Array; write: Float32Array }
+/** Parents that are in the list too. One that started later only reused the PID; requiring an older one also rules out loops. */
+export function parentsOf(procs: Proc[]): Map<Proc, Proc> {
+  const byPid = new Map(procs.map((p) => [p.pid, p]));
+  const out = new Map<Proc, Proc>();
+  for (const p of procs) {
+    const parent = byPid.get(p.ppid);
+    if (parent && (parent.start - p.start || parent.pid - p.pid) < 0) out.set(p, parent);
+  }
+  return out;
+}
+interface Track {
+  cpu: Float32Array; rss: Float32Array; read: Float32Array; write: Float32Array;
+  /** CPU including descendants. Recorded, or the past would shrink whenever a child exits. */
+  branch: Float32Array; size: number;
+}
 interface Total { cpu: Float32Array; count: number; seen: number }
 
 /**
@@ -44,14 +60,21 @@ export class ProcHistory {
     const running = new Map<string, Track>();
     for (const p of procs) {
       const id = procId(p);
-      const track = this.procs.get(id) ?? { cpu: empty(), rss: empty(), read: empty(), write: empty() };
+      const track = this.procs.get(id) ?? { cpu: empty(), rss: empty(), read: empty(), write: empty(), branch: empty(), size: 0 };
       track.cpu[slot] = p.cpu;
       track.rss[slot] = p.rss;
       track.read[slot] = p.read ?? NaN;
       track.write[slot] = p.write ?? NaN;
+      track.branch[slot] = track.size = 0;
       running.set(id, track);
     }
     this.procs = running;
+    const parents = parentsOf(procs);
+    for (const p of procs) for (let a: Proc | undefined = p; a; a = parents.get(a)) {
+      const track = running.get(procId(a))!;
+      track.branch[slot] += p.cpu;
+      track.size++;
+    }
 
     for (const g of GROUPINGS) {
       const totals = this.totals[g];
@@ -84,6 +107,7 @@ export class ProcHistory {
 
   /** The chosen range, or less while there isn't that much yet, so new graphs aren't mostly blank. */
   span(range: number) {
+    range = Math.min(range, PROC_MINUTES);
     const minutes = (this.end() - this.times[Math.max(0, this.taken - SLOTS) % SLOTS]) / 60_000;
     return { minutes: Math.min(range, Math.max(1, Math.ceil(minutes))), full: minutes >= range };
   }
@@ -104,6 +128,12 @@ export class ProcHistory {
       for (const { cpu } of tracks) if (!Number.isNaN(cpu[i])) sum = (sum ?? 0) + cpu[i];
       return { t, cpu: sum };
     });
+  }
+
+  /** CPU of the first member and all its descendants, or of just the listed members when a filter hides some. */
+  branchCpu(members: string[], minutes: number): CpuPoint[] {
+    const track = this.procs.get(members[0]);
+    return track?.size === members.length ? this.collect(minutes, (t, i) => ({ t, cpu: known(track.branch[i]) })) : this.cpu(members, minutes);
   }
 
   /** CPU of a whole group, or of just the listed members when a filter hides some. */

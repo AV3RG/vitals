@@ -1,34 +1,43 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DEFAULT_LAYOUT, type Item } from "./layout";
 
 export const COLUMN_NAMES = {
   cpu: "CPU", history: "History", rss: "Memory", swap: "Swap", read: "Disk read", write: "Disk write",
+  read_total: "Total read", write_total: "Total written",
   gpu: "GPU", vram: "Video memory",
   threads: "Threads", user: "User", nice: "Niceness", age: "Running for", command: "Command",
 } as const;
 export type Column = keyof typeof COLUMN_NAMES;
 
+/** How many levels of the process tree start open. */
+export const LEVELS = ["1", "2", "3", "4", "all"];
+
 export interface Prefs {
   theme: string; accent: string; density: string; font: string; size: number;
-  range: number; refresh: number;
-  lines: string; fill: string; gridlines: boolean; chartHeight: string;
+  range: number; refresh: number; smoothing: number; animate: boolean;
+  lines: string; fill: string; gridlines: boolean; animateGraphs: boolean; chartHeight: string;
   tempUnit: string; memUnit: string; netUnit: string; clock: string; cpuScale: string;
   netVirtual: boolean;
-  procGroup: string; procRows: number; procKernel: boolean; procColumns: Column[];
-  alerts: boolean; alertTemp: number; alertDisk: number; alertMemory: number; alertStorage: number;
+  /** Hidden rather than shown, so a new disk appears. Paths, because names like sdb1 can move to another disk after a reboot. */
+  hiddenMounts: string[];
+  procGroup: string; procLevels: string; procRows: number; procKernel: boolean; procColumns: Column[];
+  alerts: boolean; alertTemp: number; alertDisk: number; alertMemory: number; alertStorage: number; alertHidden: boolean;
   layout: Item[];
 }
 export const DEFAULTS: Prefs = {
   theme: "system", accent: "blue", density: "comfortable", font: "plex", size: 13,
-  range: 5, refresh: 1,
-  lines: "normal", fill: "auto", gridlines: true, chartHeight: "medium",
+  range: 5, refresh: 1, smoothing: 0, animate: false,
+  lines: "normal", fill: "auto", gridlines: true, animateGraphs: true, chartHeight: "medium",
   tempUnit: "c", memUnit: "binary", netUnit: "bytes", clock: "auto", cpuScale: "thread",
   netVirtual: false,
-  procGroup: "none", procRows: 100, procKernel: true, procColumns: ["cpu", "history", "rss", "swap", "read", "write", "command"],
-  alerts: true, alertTemp: 80, alertDisk: 25, alertMemory: 10, alertStorage: 90,
+  hiddenMounts: [],
+  procGroup: "none", procLevels: "2", procRows: 100, procKernel: true, procColumns: ["cpu", "history", "rss", "swap", "read", "write", "command"],
+  alerts: true, alertTemp: 80, alertDisk: 25, alertMemory: 10, alertStorage: 90, alertHidden: true,
   layout: DEFAULT_LAYOUT,
 };
 
+/** Time constants in seconds; 0 is off. */
+export const SMOOTHING = [0, 1, 2, 4];
 const LIGHT = ["light", "solarized-light"];
 
 /** Keeps only known keys of the right type, so an old or edited save can't break the page. */
@@ -44,21 +53,41 @@ export function clean(saved: unknown): Prefs {
   const p = out as unknown as Prefs;
   p.size = Math.min(18, Math.max(11, p.size));
   p.theme = p.theme === "midnight" ? "black" : p.theme;
+  if (!SMOOTHING.includes(p.smoothing)) p.smoothing = 0;
   p.procColumns = p.procColumns.filter((c) => Object.hasOwn(COLUMN_NAMES, c));
+  if (!LEVELS.includes(p.procLevels)) p.procLevels = DEFAULTS.procLevels;
+  p.hiddenMounts = [...new Set(p.hiddenMounts.filter((m) => typeof m === "string" && m.startsWith("/")))];
   p.layout = p.layout.filter((i) => i && typeof i.i === "string" && [i.x, i.y, i.w, i.h].every(Number.isFinite));
   return p;
 }
 
-export function usePrefs() {
-  const [prefs, setPrefs] = useState<Prefs>(() => {
-    try {
-      return clean(JSON.parse(localStorage.getItem("vitals") ?? "{}"));
-    } catch {
-      return DEFAULTS;
-    }
-  });
+const RANGES = [1, 5, 15, 30, 60];
+/** Time ranges the server keeps enough history for. */
+export const ranges = (keep: number) => RANGES.filter((m) => m <= keep);
+
+const stored = (key: string): unknown => {
+  try { return JSON.parse(localStorage.getItem(key) ?? "null"); } catch { return null; }
+};
+const store = (key: string, value: unknown) => {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private window */ }
+};
+let base = DEFAULTS;
+/** The server's defaults, or the built-in ones where it has none. */
+export const defaultPrefs = () => base;
+
+/** Nothing is saved until something is changed, so untouched browsers follow the server's defaults. */
+export function usePrefs(server: Record<string, unknown> | undefined, keep: number) {
+  const [saved, setSaved] = useState<Prefs | null>(() => { const s = stored("vitals"); return s ? clean(s) : null; });
+  // The last known defaults, also read by theme.js, avoid a flash of other colours.
+  const defaults = useMemo(() => clean(server ?? stored("vitals-defaults")), [server]);
+  base = defaults;
+  useEffect(() => { if (server) store("vitals-defaults", server); }, [server]);
+  useEffect(() => { if (saved) store("vitals", saved); }, [saved]);
+  const prefs = useMemo(() => {
+    const p = saved ?? defaults;
+    return p.range > keep ? { ...p, range: keep } : p;
+  }, [saved, defaults, keep]);
   useEffect(() => {
-    try { localStorage.setItem("vitals", JSON.stringify(prefs)); } catch { /* private window */ }
     const media = matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
       const root = document.documentElement;
@@ -66,6 +95,7 @@ export function usePrefs() {
       Object.assign(root.dataset, {
         theme, scheme: LIGHT.includes(theme) ? "light" : "dark", accent: prefs.accent, density: prefs.density,
         font: prefs.font, lines: prefs.lines, gridlines: prefs.gridlines ? "on" : "off", charts: prefs.chartHeight,
+        motion: prefs.animateGraphs ? "on" : "off",
       });
       root.style.fontSize = `${prefs.size}px`;
     };
@@ -73,7 +103,7 @@ export function usePrefs() {
     media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
   }, [prefs]);
-  return [prefs, (p: Partial<Prefs>) => setPrefs((old) => ({ ...old, ...p }))] as const;
+  return [prefs, (p: Partial<Prefs>) => setSaved((old) => ({ ...(old ?? defaults), ...p }))] as const;
 }
 export type SetPrefs = (p: Partial<Prefs>) => void;
 
@@ -85,7 +115,11 @@ export function configure(prefs: Prefs, cpuThreads: number) {
   threads = cpuThreads || 1;
 }
 export const fillMode = () => active.fill;
+export const smoothing = () => active.smoothing;
+export const graphsMove = () => active.animateGraphs;
+export const animated = () => active.animate;
 export const showKernel = () => active.procKernel;
+export const isHidden = (mount: { path: string }) => active.hiddenMounts.includes(mount.path);
 export const memBase = () => (active.memUnit === "decimal" ? 1000 : 1024);
 
 const scaled = (v: number, step: number, units: string[]) => {

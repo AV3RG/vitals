@@ -5,6 +5,8 @@ Description=Vitals system dashboard (http://127.0.0.1:40300)
 ExecStart=%h/.local/bin/vitals
 Restart=on-failure
 RestartSec=3
+# A mistake in the config file, which a restart won't fix.
+RestartPreventExitStatus=78
 MemoryMax=256M
 CPUQuota=50%
 NoNewPrivileges=yes
