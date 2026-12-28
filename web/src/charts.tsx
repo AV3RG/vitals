@@ -1,7 +1,8 @@
 import { type KeyboardEvent, type PointerEvent, type ReactNode, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Live, steady } from "./Live";
 import type { Point } from "./data";
-import { clock, fillMode } from "./prefs";
+import { Glide, LEAD_MS } from "./motion";
+import { clock, fillMode, graphsMove } from "./prefs";
 import { Link, type Page } from "./router";
 
 interface Timed { t: number }
@@ -70,6 +71,8 @@ function thin<P extends Timed>(points: P[], minutes: number, n: number) {
   const slot = (p: P) => Math.floor((p.t * n) / (minutes * 60_000));
   return points.filter((p, i) => i === points.length - 1 || slot(p) !== slot(points[i + 1]));
 }
+/** The points on screen, and those that slide out of it. */
+const withLead = <P extends Timed>(points: P[], start: number) => points.filter((p) => p.t >= start - (graphsMove() ? LEAD_MS : 0));
 const gapFor = (minutes: number, n: number, least = GAP_MS) => Math.max(least, ((minutes * 60_000) / n) * 2.5);
 
 function linePath<P extends Timed>(points: P[], get: Series<P>["get"], x: (t: number) => number, y: (v: number) => number, gap: number) {
@@ -92,7 +95,7 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
   const end = points.at(-1)?.t ?? 0;
   const start = end - minutes * 60_000;
   const visible = points.filter((p) => p.t >= start);
-  const plotted = thin(visible, minutes, PLOTTED);
+  const plotted = thin(withLead(points, start), minutes, PLOTTED);
   const peak = Math.max(floor, ...visible.flatMap((p) => series.map((s) => s.get(p) ?? 0)));
   const max = props.max ?? niceMax(peak, unit);
   const x = (t: number) => LEFT + ((t - start) / (end - start || 1)) * (width - LEFT - RIGHT);
@@ -151,18 +154,23 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
               ))}
               <text className="tick" x={LEFT} y={H - 5}>−{minutes} min</text>
               <text className="tick" x={width - RIGHT} y={H - 5} textAnchor="end">Now</text>
-              {series.map((s) => {
-                const d = linePath(plotted, s.get, x, y, gap);
-                const whole = plotted.length > 1 && s.get(plotted[0]) != null && s.get(plotted[plotted.length - 1]) != null && !d.slice(1).includes("M");
-                return (
-                  <g key={s.label} style={{ color: `var(--series-${s.slot})` }}>
-                    {(fillMode() === "always" || (fillMode() === "auto" && series.length === 1)) && whole && (
-                      <path d={`${d}L${x(end)} ${y(0)}L${x(plotted[0].t)} ${y(0)}Z`} fill="currentColor" opacity={0.1} />
-                    )}
-                    <path d={d} className="line" />
-                  </g>
-                );
-              })}
+              {/* Its own box, to clip the lines at both edges. */}
+              <svg x={LEFT} width={width - LEFT - RIGHT + 1} height={H} viewBox={`${LEFT} 0 ${width - LEFT - RIGHT + 1} ${H}`}>
+                <Glide end={end} perMs={(width - LEFT - RIGHT) / (minutes * 60_000)} max={max} base={y(0)} grain={0.5} hold={hover != null}>
+                  {series.map((s) => {
+                    const d = linePath(plotted, s.get, x, y, gap);
+                    const whole = plotted.length > 1 && s.get(plotted[0]) != null && s.get(plotted[plotted.length - 1]) != null && !d.slice(1).includes("M");
+                    return (
+                      <g key={s.label} style={{ color: `var(--series-${s.slot})` }}>
+                        {(fillMode() === "always" || (fillMode() === "auto" && series.length === 1)) && whole && (
+                          <path d={`${d}L${x(end)} ${y(0)}L${x(plotted[0].t)} ${y(0)}Z`} fill="currentColor" opacity={0.1} />
+                        )}
+                        <path d={d} className="line" />
+                      </g>
+                    );
+                  })}
+                </Glide>
+              </svg>
               {hover && (
                 <>
                   <line className="cross" x1={x(hover.t)} x2={x(hover.t)} y1={TOP} y2={H - BOTTOM} />
@@ -242,7 +250,7 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
   const end = points.at(-1)?.t ?? 0;
   const start = end - minutes * 60_000;
   const visible = points.filter((p) => p.t >= start);
-  const plotted = thin(visible, minutes, 150);
+  const plotted = thin(withLead(points, start), minutes, 150);
   const gap = gapFor(minutes, 150);
   const x = (t: number) => ((t - start) / (end - start || 1)) * 100;
   const y = (v: number) => 100 - ((Math.min(max, Math.max(min, v)) - min) / (max - min)) * 100;
@@ -275,8 +283,10 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
               <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`${name}, now ${show(now)}`}
                 onPointerMove={move} onPointerLeave={() => setHoverT(null)}>
                 <line className="grid" x1={0} x2={100} y1={50} y2={50} />
-                {whole && fillMode() !== "never" && <path d={`${d}L100 100L${x(plotted[0].t)} 100Z`} className="area" />}
-                <path d={d} className="line" />
+                <Glide end={end} perMs={100 / (minutes * 60_000)} max={max - min} base={100} grain={0.15} hold={hover != null}>
+                  {whole && fillMode() !== "never" && <path d={`${d}L100 100L${x(plotted[0].t)} 100Z`} className="area" />}
+                  <path d={d} className="line" />
+                </Glide>
                 {hover && <line className="cross" x1={x(hover.t)} x2={x(hover.t)} y1={0} y2={100} />}
               </svg>
               {values.length > 0 && <p>Low {format(Math.min(...values))}, high {format(Math.max(...values))}</p>}

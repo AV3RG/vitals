@@ -141,6 +141,7 @@ h2 a { color: inherit; }
 .plot .grid { stroke: var(--line); }
 .plot .axis, .cross { stroke: var(--axis); }
 .line { fill: none; stroke: currentColor; stroke-width: var(--stroke); stroke-linejoin: round; stroke-linecap: round; }
+.plot .line { vector-effect: non-scaling-stroke; }
 .dot { stroke: var(--surface); stroke-width: 2; }
 [data-gridlines="off"] .grid { display: none; }
 .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -163,6 +164,10 @@ span.num > :first-child, .num::after { grid-area: 1 / 1; }
 .track i { display: block; height: 100%; background: var(--c); }
 .split { display: flex; gap: 2px; height: 14px; }
 .split i { flex: 0 1 0; min-width: 1px; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-motion="on"] .track i { transition: width 0.4s ease-out; }
+  [data-motion="on"] .split i { transition: flex-grow 0.4s ease-out; }
+}
 .parts { display: grid; gap: 12px 24px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); margin-top: 12px; }
 .parts i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; }
 .parts b { font-weight: 500; }

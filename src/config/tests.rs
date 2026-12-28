@@ -399,7 +399,7 @@ fn defaults_take_every_kind_of_setting_and_survive_a_restart() {
     let dir = Dir::new("kinds");
     let path = dir.file("");
     let defaults = json!({
-        "refresh": 0.25, "smoothing": 2, "animate": true, "procLevels": "all",
+        "refresh": 0.25, "smoothing": 2, "animate": true, "animateGraphs": false, "procLevels": "all",
         "alertHidden": false, "hiddenMounts": ["/", "/mnt/a \"b\" \\c é"],
     });
     let change = Change { defaults: defaults.as_object().cloned(), ..Default::default() };

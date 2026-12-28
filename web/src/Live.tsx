@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
+import { still, ticker } from "./motion";
 import { animated, smoothing } from "./prefs";
 
 /** Samples further apart than this aren't averaged together. */
@@ -23,20 +24,7 @@ export function steady<P extends { t: number }>(points: P[], get: (p: P) => numb
 
 // Each step repaints, which is most of the cost, so there are only a few.
 const STEP_MS = 80, COUNT_MS = 400;
-const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-const still = () => reduced.matches || document.hidden;
-
-// One timer for every number, running only while some are moving.
-const moving = new Set<(now: number) => void>();
-let timer = 0;
-function start(step: (now: number) => void) {
-  moving.add(step);
-  timer ||= window.setInterval(() => {
-    const now = performance.now();
-    for (const s of moving) s(now);
-    if (!moving.size) { clearInterval(timer); timer = 0; }
-  }, STEP_MS);
-}
+const counts = ticker(STEP_MS);
 
 /** The true value is always in the page, for layout and screen readers; the count is drawn over it. */
 function Counting({ value, format }: { value: number; format: (v: number) => string }) {
@@ -50,7 +38,7 @@ function Counting({ value, format }: { value: number; format: (v: number) => str
     if (from === value) return;
     s.since = began;
     if (still() || format(from) === format(value)) { s.value = value; return; }
-    const stop = () => { moving.delete(step); el.classList.remove("moving"); delete el.dataset.from; over.textContent = ""; };
+    const stop = () => { counts.stop(step); el.classList.remove("moving"); delete el.dataset.from; over.textContent = ""; };
     const step = (now: number) => {
       const left = 1 - (now - began) / length;
       if (!(left > 0) || still()) { s.value = value; stop(); return; }
@@ -60,7 +48,7 @@ function Counting({ value, format }: { value: number; format: (v: number) => str
     };
     el.classList.add("moving");
     over.textContent = el.dataset.from = format(from);
-    start(step);
+    counts.start(step);
     return stop;
   }, [value]);
   return <span ref={box} className="num"><span>{format(value)}</span><span aria-hidden="true" /></span>;
