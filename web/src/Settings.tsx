@@ -107,7 +107,7 @@ export function Settings({ prefs, set: apply, server, points, snap }: {
     label, help, keys: [k], words: options.map(([, l]) => l),
     control: segments(label, options, prefs[k], (v) => set({ [k]: v } as Partial<Prefs>)),
   });
-  const toggle = (k: "animate" | "gridlines" | "procKernel" | "alerts" | "alertHidden", label: string, help?: string, off = false): Item => ({
+  const toggle = (k: "animate" | "animateGraphs" | "gridlines" | "procKernel" | "alerts" | "alertHidden", label: string, help?: string, off = false): Item => ({
     label, help, off, keys: [k],
     control: <input type="checkbox" role="switch" aria-label={label} checked={prefs[k]} disabled={off} onChange={(e) => set({ [k]: e.target.checked })} />,
   });
@@ -225,6 +225,7 @@ export function Settings({ prefs, set: apply, server, points, snap }: {
         choice("lines", "Line thickness", [["thin", "Thin"], ["normal", "Normal"], ["bold", "Bold"]]),
         choice("fill", "Fill under lines", [["auto", "Single lines"], ["always", "Always"], ["never", "Never"]]),
         toggle("gridlines", "Grid lines"),
+        toggle("animateGraphs", "Animate graphs", "Lines glide along and bars grow, instead of jumping at each update. Uses a little more CPU. Off while your system asks for reduced motion."),
       ],
     },
     {

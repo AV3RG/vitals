@@ -66,6 +66,7 @@ const PREFS: &[(&str, Kind)] = &[
     ("lines", Text(&["thin", "normal", "bold"])),
     ("fill", Text(&["auto", "always", "never"])),
     ("gridlines", Bool),
+    ("animateGraphs", Bool),
     ("chartHeight", Text(&["small", "medium", "large"])),
     ("tempUnit", Text(&["c", "f"])),
     ("memUnit", Text(&["binary", "decimal"])),

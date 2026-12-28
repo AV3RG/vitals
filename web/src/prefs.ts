@@ -15,7 +15,7 @@ export const LEVELS = ["1", "2", "3", "4", "all"];
 export interface Prefs {
   theme: string; accent: string; density: string; font: string; size: number;
   range: number; refresh: number; smoothing: number; animate: boolean;
-  lines: string; fill: string; gridlines: boolean; chartHeight: string;
+  lines: string; fill: string; gridlines: boolean; animateGraphs: boolean; chartHeight: string;
   tempUnit: string; memUnit: string; netUnit: string; clock: string; cpuScale: string;
   netVirtual: boolean;
   /** Hidden rather than shown, so a new disk appears. Paths, because names like sdb1 can move to another disk after a reboot. */
@@ -27,7 +27,7 @@ export interface Prefs {
 export const DEFAULTS: Prefs = {
   theme: "system", accent: "blue", density: "comfortable", font: "plex", size: 13,
   range: 5, refresh: 1, smoothing: 0, animate: false,
-  lines: "normal", fill: "auto", gridlines: true, chartHeight: "medium",
+  lines: "normal", fill: "auto", gridlines: true, animateGraphs: true, chartHeight: "medium",
   tempUnit: "c", memUnit: "binary", netUnit: "bytes", clock: "auto", cpuScale: "thread",
   netVirtual: false,
   hiddenMounts: [],
@@ -95,6 +95,7 @@ export function usePrefs(server: Record<string, unknown> | undefined, keep: numb
       Object.assign(root.dataset, {
         theme, scheme: LIGHT.includes(theme) ? "light" : "dark", accent: prefs.accent, density: prefs.density,
         font: prefs.font, lines: prefs.lines, gridlines: prefs.gridlines ? "on" : "off", charts: prefs.chartHeight,
+        motion: prefs.animateGraphs ? "on" : "off",
       });
       root.style.fontSize = `${prefs.size}px`;
     };
@@ -115,6 +116,7 @@ export function configure(prefs: Prefs, cpuThreads: number) {
 }
 export const fillMode = () => active.fill;
 export const smoothing = () => active.smoothing;
+export const graphsMove = () => active.animateGraphs;
 export const animated = () => active.animate;
 export const showKernel = () => active.procKernel;
 export const isHidden = (mount: { path: string }) => active.hiddenMounts.includes(mount.path);
