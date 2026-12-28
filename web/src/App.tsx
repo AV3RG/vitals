@@ -52,7 +52,7 @@ export function App() {
         </div>
       </header>
       <main className={status === "lost" ? "stale" : ""}>
-        {page === "settings" ? <Settings prefs={prefs} set={set} server={server} />
+        {page === "settings" ? <Settings prefs={prefs} set={set} server={server} points={points} snap={snap} />
           : !view ? <p className="empty">{status === "lost" ? "Can't reach the vitals service. Retrying…" : "Waiting for the first sample…"}</p>
           : !page ? <Home key={String(editing)} {...view} prefs={prefs} set={set} editing={editing} setEditing={setEditing} />
           : (
