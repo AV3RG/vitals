@@ -37,6 +37,12 @@ export interface Gpu {
   vram_used: number | null; vram_total: number | null; gtt_used: number | null; gtt_total: number | null;
   watts: number | null; watts_limit: number | null; core_mhz: number | null; mem_mhz: number | null;
   temp: number | null; temp_hotspot: number | null; temp_mem: number | null;
+  /** Current and highest PCIe generation and number of lanes. */
+  pcie: { gen: number; width: number; max_gen: number; max_width: number } | null;
+  /** Bytes a second to and from the GPU. */
+  pcie_in: number | null; pcie_out: number | null;
+  /** NVIDIA only: 0 (fastest) to 15. */
+  perf_state: number | null;
 }
 export interface Snapshot {
   host: string; kernel: string; cpu_model: string; uptime: number;
