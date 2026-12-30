@@ -57,6 +57,7 @@ dl { margin: 0; }
 /* Keeps the bar the same height with and without the button. */
 .title .icon { margin-block: -3px; }
 .title .tip { top: 100%; left: 0; color: var(--ink); }
+.scope { margin-left: 6px; padding: 1px 7px; border: 1px solid var(--axis); border-radius: 4px; color: var(--muted); }
 .actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); margin-right: 8px; white-space: nowrap; }
 .status i { width: 6px; height: 6px; border-radius: 50%; background: var(--axis); }

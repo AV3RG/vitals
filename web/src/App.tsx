@@ -22,7 +22,8 @@ export function App() {
   const [editing, setEditing] = useState(false);
   const page = usePage();
   const { points, snap, procs, history, status } = useLive(paused, prefs.refresh, prefs.range, keep);
-  configure(prefs, snap?.cores.length ?? 1);
+  const box = snap?.container;
+  configure(prefs, box?.cpus ?? snap?.cores.length ?? 1, !box || box.host_processes);
 
   useEffect(() => { if (page) setEditing(false); }, [page]);
   const cpu = steady(points, (p) => p.cpu);
@@ -37,6 +38,11 @@ export function App() {
           <h1>
             {page ? <><Link to="">{snap?.host ?? "Vitals"}</Link> <span className="dim">/</span> {PAGES[page]}</> : snap?.host ?? "Vitals"}
           </h1>
+          {box && (
+            <span className="scope" title="Readings are for the container Vitals runs in, not the whole machine.">
+              Container view{(box.host_processes || box.host_network) && `, but ${[box.host_processes && "processes", box.host_network && "network"].filter(Boolean).join(" and ")} of the host`}
+            </span>
+          )}
           {view && page !== "settings" && <CopyReadings point={view.points[view.points.length - 1]} snap={view.snap} />}
         </div>
         <div className="actions">

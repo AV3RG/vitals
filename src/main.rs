@@ -1,4 +1,5 @@
 mod config;
+mod container;
 mod gpu_use;
 mod nvidia;
 mod sample;
@@ -14,6 +15,7 @@ use axum::{
     },
     routing::get,
 };
+use container::{Cgroup, Scope};
 use sample::{Point, Reading, Sampler, Snapshot};
 use serde::Deserialize;
 use std::collections::VecDeque;
@@ -41,6 +43,9 @@ const HELP: &str = "vitals - live system dashboard
   --process-seconds N seconds between process scans: 2 (default), 3 or 5
   --page-editing on|off
                       whether the Settings page may change the config file
+  --scope host|container
+                      report the whole machine, or only the container Vitals
+                      runs in; left out, it is the container if in one
 
 Flags override the config file. Edits made to the file by hand apply after a
 restart; what the Settings page saves applies at once.
@@ -158,10 +163,10 @@ fn next_due(passed: Duration, rates: impl Iterator<Item = u64>) -> Option<u64> {
 /// otherwise. This is its own thread because `collect` can be held up for longer
 /// than a fast tick, by sensors or statvfs when the disk is busy. The rest of
 /// each tick is what `collect` last read.
-fn collect_fast(app: Arc<App>, woken: mpsc::Receiver<()>, page: u64) {
+fn collect_fast(app: Arc<App>, woken: mpsc::Receiver<()>, page: u64, cgroup: Option<Cgroup>) {
     while woken.recv().is_ok() {
         let start = Instant::now();
-        let mut last = Rc::new(Reading::take(page));
+        let mut last = Rc::new(Reading::take(page, cgroup.as_ref()));
         let mut prev: [Option<Rc<Reading>>; FAST.len()] = Default::default();
         loop {
             let watched = |i: &usize| app.fast[*i].receiver_count() > 0;
@@ -171,7 +176,7 @@ fn collect_fast(app: Arc<App>, woken: mpsc::Receiver<()>, page: u64) {
             if woken.recv_timeout(at.saturating_duration_since(Instant::now())).is_ok() {
                 continue; // the new viewer may want the next tick sooner
             }
-            let new = Rc::new(Reading::take(page));
+            let new = Rc::new(Reading::take(page, cgroup.as_ref()));
             for i in 0..FAST.len() {
                 if !watched(&i) {
                     prev[i] = None;
@@ -334,6 +339,7 @@ fn die(msg: String) -> ! {
 async fn main() {
     let mut flags = config::Flags::default();
     let mut hosts: Vec<String> = ["localhost", "127.0.0.1", "[::1]"].map(String::from).into();
+    let mut scope = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| die(format!("{a} needs a value")));
@@ -354,10 +360,18 @@ async fn main() {
                 "off" => flags.page_editing = Some(false),
                 _ => die(format!("{a} must be on or off")),
             },
+            "--scope" => match value().as_str() {
+                "host" => scope = Some(Scope::Host),
+                "container" => scope = Some(Scope::Container),
+                _ => die(format!("{a} must be host or container")),
+            },
             "-h" | "--help" => return println!("{HELP}"),
             _ => die(format!("unknown option {a}")),
         }
     }
+    let own = sample::read("/proc/self/cgroup").unwrap_or_default();
+    let cgroup =
+        Cgroup::find(container::ROOT.as_ref(), &own, scope).unwrap_or_else(|e| die(e));
     let (config, listen, extra) = config::Config::load(flags).unwrap_or_else(|e| {
         eprintln!("vitals: {e}");
         std::process::exit(BAD_CONFIG)
@@ -370,11 +384,11 @@ async fn main() {
     config.allow_editing(loopback, !extra.is_empty());
     hosts.extend(extra);
     let (app, woken) = App::new(hosts, config);
-    let sampler = Sampler::new();
+    let sampler = Sampler::new(cgroup.clone());
     let page = sampler.page;
     let (worker, fast) = (app.clone(), app.clone());
     spawn(move || collect(worker, sampler));
-    spawn(move || collect_fast(fast, woken, page));
+    spawn(move || collect_fast(fast, woken, page, cgroup));
     println!("vitals listening on http://{listen}");
     if let Err(e) = axum::serve(listener, router(app)).await {
         die(e.to_string());
@@ -424,11 +438,11 @@ mod tests {
     #[test]
     fn a_fast_viewer_changes_nothing_for_the_others() {
         let (app, woken) = App::new(vec![], Default::default());
-        let sampler = Sampler::new();
+        let sampler = Sampler::new(None);
         let (page, a, b) = (sampler.page, app.clone(), app.clone());
         let mut slow = app.tx.subscribe();
         std::thread::spawn(move || collect(a, sampler));
-        std::thread::spawn(move || collect_fast(b, woken, page));
+        std::thread::spawn(move || collect_fast(b, woken, page, None));
         std::thread::sleep(Duration::from_millis(1200));
         let mut fast = app.fast[0].subscribe();
         app.wake.send(()).unwrap();

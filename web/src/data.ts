@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { ProcHistory } from "./history";
-import { type Prefs, bytes, pct, temp } from "./prefs";
+import { type Prefs, bytes, cpus, pct, temp } from "./prefs";
 import { serverChanged } from "./server";
 
 export interface Point {
   t: number;
-  cpu: number; user: number; system: number; iowait: number; load1: number;
+  /** In a container, null is also what only the whole machine has. */
+  cpu: number | null; user: number | null; system: number | null; iowait: number | null; load1: number | null;
   threads: number[];
   /** Both include kernel threads. */
   proc_total: number | null; thread_total: number | null;
-  mem_used: number; swap_used: number; swap_in: number; swap_out: number;
-  disk_read: number; disk_write: number; disk_wait_ms: number; disk_util: number;
+  mem_used: number | null; swap_used: number | null; swap_in: number | null; swap_out: number | null;
+  disk_read: number | null; disk_write: number | null; disk_wait_ms: number | null; disk_util: number | null;
   net_rx: number; net_tx: number;
   /** [down, up] by interface; idle ones are left out, so read it with ifaceRate. */
   net: Record<string, [number, number]>;
@@ -19,7 +20,7 @@ export interface Point {
   fans: number[];
   /** Keyed by GPU id; a sleeping GPU has no entry. */
   gpus: Record<string, { busy: number | null; vram: number | null; watts: number | null; temp: number | null }>;
-  psi_cpu: number; psi_mem: number; psi_io: number;
+  psi_cpu: number | null; psi_mem: number | null; psi_io: number | null;
 }
 interface Psi { some10: number; some60: number; full60: number }
 export interface Sensor { id: string; chip: string; label: string; value: number }
@@ -39,12 +40,18 @@ export interface Gpu {
   temp: number | null; temp_hotspot: number | null; temp_mem: number | null;
 }
 export interface Snapshot {
+  /** Only there when the readings are for a container instead of the machine. */
+  container?: {
+    cpus: number | null; cpu_limited: boolean; memory_limited: boolean; throttled: number | null;
+    /** It was started so that it sees the machine's. */
+    host_processes: boolean; host_network: boolean;
+  };
   host: string; kernel: string; cpu_model: string; uptime: number;
-  load: number[]; cores: number[]; core_mhz: number[]; max_mhz: number;
-  mem_total: number; mem_available: number; mem_cached: number; swap_total: number;
-  /** Adds up to exactly mem_total. */
-  memory: { used: number; reclaimable: number; free: number };
-  psi_cpu: Psi; psi_mem: Psi; psi_io: Psi;
+  load: number[] | null; cores: number[]; core_mhz: number[]; max_mhz: number;
+  mem_total: number; mem_available: number | null; mem_cached: number | null; swap_total: number | null;
+  /** Adds up to exactly mem_total. Null in a container without a memory limit. */
+  memory: { used: number; reclaimable: number; free: number } | null;
+  psi_cpu: Psi | null; psi_mem: Psi | null; psi_io: Psi | null;
   temps: Sensor[]; fans: Sensor[];
   mounts: {
     path: string; device: string; total: number; used: number;
@@ -213,18 +220,18 @@ export function diagnose(s: Snapshot, points: Point[], limits: Prefs): Finding[]
   const mean = (f: (p: Point) => number) => recent.reduce((a, p, i) => a + f(p) * covers[i], 0) / (covered || 1);
   const add = (level: Level, title: string, detail: string) => out.push({ level, title, detail });
 
-  if (s.psi_mem.some60 > limits.alertMemory)
+  if (s.psi_mem && s.psi_mem.some60 > limits.alertMemory)
     add(s.psi_mem.full60 > 10 ? "critical" : "warning", "Memory is tight",
       `Work stalled waiting for memory ${pct(s.psi_mem.some60)} of the last minute. Closing something big will help most.`);
-  if (s.psi_io.some60 > limits.alertDisk)
+  if (s.psi_io && s.psi_io.some60 > limits.alertDisk)
     add(s.psi_io.full60 > 25 ? "critical" : "warning", "Disk is slowing things down",
       `Something was waiting on the disk ${pct(s.psi_io.some60)} of the last minute.`);
   const hot = recent.length ? mean((p) => p.cpu_temp ?? 0) : 0;
   if (hot >= limits.alertTemp)
     add(hot >= Math.max(92, limits.alertTemp + 5) ? "critical" : "warning", "CPU is running hot", `Averaging ${temp(hot)} over the last minute.`);
-  const busy = mean((p) => p.cpu);
+  const busy = mean((p) => p.cpu ?? 0);
   if (covered > 29_500 && busy > 90)
-    add("warning", "CPU is maxed out", `Averaging ${pct(busy)} busy over the last minute, with a load of ${s.load[0]} on ${s.cores.length} threads.`);
+    add("warning", "CPU is maxed out", `Averaging ${pct(busy)} busy over the last minute, ${s.load ? `with a load of ${s.load[0]} on ${s.cores.length} threads` : `out of ${cpus(s.container?.cpus)}`}.`);
   for (const m of s.mounts) {
     const p = (m.used / m.total) * 100;
     const hidden = limits.hiddenMounts.includes(m.path);

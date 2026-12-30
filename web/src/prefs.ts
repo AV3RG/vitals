@@ -110,14 +110,18 @@ export type SetPrefs = (p: Partial<Prefs>) => void;
 // Formatting is used everywhere, so units live here instead of in every prop list.
 let active = DEFAULTS;
 let threads = 1;
-export function configure(prefs: Prefs, cpuThreads: number) {
+let kernel = true;
+/** `kernelSeen` is false in a container, where PID 2 is an ordinary process. */
+export function configure(prefs: Prefs, cpuThreads: number, kernelSeen: boolean) {
   active = prefs;
   threads = cpuThreads || 1;
+  kernel = kernelSeen;
 }
 export const fillMode = () => active.fill;
 export const smoothing = () => active.smoothing;
 export const graphsMove = () => active.animateGraphs;
 export const animated = () => active.animate;
+export const kernelSeen = () => kernel;
 export const showKernel = () => active.procKernel;
 export const isHidden = (mount: { path: string }) => active.hiddenMounts.includes(mount.path);
 export const memBase = () => (active.memUnit === "decimal" ? 1000 : 1024);
@@ -138,6 +142,7 @@ export const procCpu = (v: number) => pct(cpuShare(v));
 export const temp = (v: number) => (active.tempUnit === "f" ? `${Math.round(v * 1.8 + 32)}°F` : `${Math.round(v)}°C`);
 export const rpm = (v: number) => `${Math.round(v).toLocaleString()} RPM`;
 export const watts = (v: number) => `${v > 0 && v < 9.95 ? v.toFixed(1) : Math.round(v)} W`;
+export const cpus = (v: number | null | undefined) => (v == null ? "–" : `${+v.toFixed(2)} CPU${v === 1 ? "" : "s"}`);
 export const mhz = (v: number) => `${Math.round(v).toLocaleString()} MHz`;
 export const ms = (v: number) => `${v > 0 && v < 10 ? v.toFixed(1) : Math.round(v)} ms`;
 export const count = (v: number) => Math.round(v).toLocaleString();

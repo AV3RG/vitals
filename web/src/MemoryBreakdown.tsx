@@ -9,12 +9,13 @@ const PARTS = [
 ] as const;
 
 export function MemoryBreakdown({ snap, link }: { snap: Snapshot; link?: boolean }) {
-  const { memory, mem_total: total } = snap;
+  const { memory, mem_total: total, container } = snap;
+  if (!memory) return null;
   return (
     <section className="panel">
       <header>
         <h2>{link ? <Link to="memory">Memory breakdown</Link> : "Memory breakdown"}</h2>
-        <span className="dim">{total ? `${bytes(total)} installed` : "–"}</span>
+        <span className="dim">{total ? `${bytes(total)} ${container ? "limit" : "installed"}` : "–"}</span>
       </header>
       <div className="split" aria-hidden="true">
         {PARTS.map((p) => memory[p.key] > 0 && <i key={p.key} style={{ flexGrow: memory[p.key] / total, background: p.color }} />)}
@@ -24,7 +25,7 @@ export function MemoryBreakdown({ snap, link }: { snap: Snapshot; link?: boolean
           <div key={p.key}>
             <dt><i style={{ background: p.color }} />{p.label}</dt>
             <dd><b>{total ? bytes(memory[p.key]) : "–"}</b> {total > 0 && pct((memory[p.key] / total) * 100)}</dd>
-            <dd className="dim">{p.help}</dd>
+            <dd className="dim">{container && p.key === "free" ? "Left under the container's limit. The host can run out before that." : p.help}</dd>
           </div>
         ))}
       </dl>
