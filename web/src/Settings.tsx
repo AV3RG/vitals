@@ -178,7 +178,7 @@ export function Settings({ prefs, set: apply, server, points, snap }: {
   };
 
   const now = points.at(-1);
-  const threads = snap?.cores.length ?? 0;
+  const threads = snap?.container?.cpus ?? snap?.cores.length ?? 0;
   const percent = (v: number) => `${v}%`;
   const sections: Section[] = [
     {
@@ -245,7 +245,7 @@ export function Settings({ prefs, set: apply, server, points, snap }: {
       id: "units", title: "Units",
       preview: now && <Sample items={[
         ["CPU temperature", now.cpu_temp == null ? "–" : temp(now.cpu_temp)],
-        ["Memory in use", bytes(now.mem_used)],
+        ["Memory in use", now.mem_used == null ? "–" : bytes(now.mem_used)],
         ["Download", netRate(now.net_rx)],
         ["Time", clock(now.t)],
       ]} />,

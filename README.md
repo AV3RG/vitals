@@ -12,7 +12,7 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
     cd web && npm run dev   # UI with hot reload, using the running service's data
 
 - `src/sample.rs` reads the system; `src/main.rs` serves it; `src/config.rs` has
-  the server options.
+  the server options; `src/container.rs` reads a container's own limits.
 - `GET /api/history` returns the last 15 minutes, or more if configured;
   `GET /api/stream` is live server-sent events (`tick` every second, `procs` about
   every two, `config` when a server option changes).
@@ -94,6 +94,49 @@ theme = "dark"          # names and values as in an exported settings file
 - History uses at most about 32 MB, so a machine with very many sensors or
   interfaces may keep less than 30 or 60 minutes. Graphs of single processes
   always cover up to 15 minutes.
+
+## In a container
+
+There is no published image; build it here:
+
+```sh
+docker build -t vitals .
+docker run -d --name vitals --memory 512m --cpus 1.5 -p 127.0.0.1:40300:40300 vitals
+```
+
+Then open <http://localhost:40300>.
+
+- **Keep the `127.0.0.1:` in `-p`.** There is no login, and command lines are
+  visible. A bare `-p 40300:40300` offers them to your whole network, often past
+  the host's firewall.
+- Inside the container Vitals listens on every address, or Docker couldn't reach
+  it, so other containers on the same Docker network can connect too. Unknown
+  hostnames are still refused; add `--allow-host NAME` at the end for another one.
+  Page editing is off, as always when not on a loopback address.
+- It reports the container's own CPU, memory, swap, pressure, processes and
+  network, against the container's limits, and says **Container view** at the top.
+  Without a limit, the host's total counts. This needs cgroup v2; with v1 it shows
+  the host's figures.
+- Memory in use leaves out inactive file cache, as `docker stats` does. CPU is a
+  share of what the container may use, so 100% is its whole limit.
+- What only the host has is left out: load, disk throughput and storage, use by
+  thread, temperatures, fans and battery. Host uptime is labelled as such.
+- A container sees only itself. To watch an app, run Vitals in the app's container,
+  for example with `COPY --from=vitals /vitals /usr/local/bin/vitals` in its
+  Dockerfile (it needs glibc 2.41 or newer).
+- `--scope host` reports the whole machine from a container. It is never guessed:
+  ```sh
+  docker run -d --name vitals --pid host --network host --uts host vitals \
+    --listen 127.0.0.1:40300 --scope host
+  ```
+  Storage then only lists what is mounted in the container. Installing Vitals on
+  the host shows more.
+- With `--cgroupns host` a container looks like the host; add `--scope container`.
+  Limits on the groups above it then count as well.
+- GPUs are shown when they are passed in, with figures for the whole card and plainer
+  names. Tried with AMD cards (`--device /dev/dri`), but not with NVIDIA ones.
+- The image has no health check, as it has nothing to run one with. Use `/healthz`
+  from outside.
 
 ## Licence
 

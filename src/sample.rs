@@ -1,4 +1,5 @@
 //! Reads system state from /proc and /sys. Nothing here writes or signals.
+use crate::container::{self, Cgroup, Container};
 use crate::gpu_use::{self, GpuUse};
 use crate::nvidia::{self, Card, Nvidia, State, States};
 use serde::Serialize;
@@ -40,28 +41,29 @@ pub fn asleep(device: &Path) -> bool {
     )
 }
 
-/// One history sample; this is what the charts plot.
+/// One history sample; this is what the charts plot. In a container, None is also
+/// what only the whole machine has.
 #[derive(Clone, Serialize, Default)]
 pub struct Point {
     pub t: u64,
-    pub cpu: f64,
-    pub user: f64,
-    pub system: f64,
-    pub iowait: f64,
+    pub cpu: Option<f64>,
+    pub user: Option<f64>,
+    pub system: Option<f64>,
+    pub iowait: Option<f64>,
     /// Busy percent of each thread, rounded to keep 15 minutes of history small.
     pub threads: Vec<u8>,
-    pub load1: f64,
+    pub load1: Option<f64>,
     /// Kernel threads count as processes here, as they do in `Sampler::procs`.
     pub proc_total: Option<u32>,
     pub thread_total: Option<u32>,
-    pub mem_used: u64,
-    pub swap_used: u64,
-    pub swap_in: f64,
-    pub swap_out: f64,
-    pub disk_read: f64,
-    pub disk_write: f64,
-    pub disk_wait_ms: f64,
-    pub disk_util: f64,
+    pub mem_used: Option<u64>,
+    pub swap_used: Option<u64>,
+    pub swap_in: Option<f64>,
+    pub swap_out: Option<f64>,
+    pub disk_read: Option<f64>,
+    pub disk_write: Option<f64>,
+    pub disk_wait_ms: Option<f64>,
+    pub disk_util: Option<f64>,
     pub net_rx: f64,
     pub net_tx: f64,
     /// Bytes per second [received, sent] by interface name. Idle ones are left
@@ -73,9 +75,9 @@ pub struct Point {
     pub fans: Vec<u32>,
     /// Keyed by GPU id. A sleeping GPU has no entry, so its graphs show a gap.
     pub gpus: BTreeMap<String, GpuPoint>,
-    pub psi_cpu: f64,
-    pub psi_mem: f64,
-    pub psi_io: f64,
+    pub psi_cpu: Option<f64>,
+    pub psi_mem: Option<f64>,
+    pub psi_io: Option<f64>,
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -200,22 +202,25 @@ pub struct Iface {
 }
 #[derive(Clone, Serialize, Default)]
 pub struct Snapshot {
+    /// Only there when the readings are for a container instead of the machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<Container>,
     pub host: String,
     pub kernel: String,
     pub cpu_model: String,
     pub uptime: f64,
-    pub load: [f64; 3],
+    pub load: Option<[f64; 3]>,
     pub cores: Vec<f64>,
     pub core_mhz: Vec<f64>,
     pub max_mhz: f64,
     pub mem_total: u64,
-    pub mem_available: u64,
-    pub mem_cached: u64,
-    pub memory: MemParts,
-    pub swap_total: u64,
-    pub psi_cpu: Psi,
-    pub psi_mem: Psi,
-    pub psi_io: Psi,
+    pub mem_available: Option<u64>,
+    pub mem_cached: Option<u64>,
+    pub memory: Option<MemParts>,
+    pub swap_total: Option<u64>,
+    pub psi_cpu: Option<Psi>,
+    pub psi_mem: Option<Psi>,
+    pub psi_io: Option<Psi>,
     pub temps: Vec<Sensor>,
     pub fans: Vec<Sensor>,
     pub mounts: Vec<Mount>,
@@ -374,7 +379,7 @@ fn iface_kind(name: &str, devtype: &str, physical: bool, ethernet: bool) -> Opti
 /// drop. It leaves out Shmem, which is part of Cached but can only be swapped, and
 /// the cache it needs to keep, so adding up the cache fields would claim too much.
 /// The reserve it holds back can also put it below MemFree; that part is in use.
-fn mem_parts(total: u64, available: u64, free: u64) -> MemParts {
+pub fn mem_parts(total: u64, available: u64, free: u64) -> MemParts {
     let available = available.min(total);
     let free = free.min(available);
     MemParts { used: total - available, reclaimable: available - free, free }
@@ -477,9 +482,10 @@ pub struct Reading {
     t: u64,
     counters: Counters,
     mem: HashMap<String, u64>,
+    container: Option<container::Reading>,
 }
 impl Reading {
-    pub fn take(page: u64) -> Self {
+    pub fn take(page: u64, cgroup: Option<&Cgroup>) -> Self {
         let at = Instant::now();
         let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let counters = counters(page);
@@ -492,7 +498,7 @@ impl Reading {
                 Some((k.to_string(), kb * 1024))
             })
             .collect();
-        Self { at, t, counters, mem }
+        Self { at, t, counters, mem, container: cgroup.map(|c| c.read(page)) }
     }
     pub fn age(&self) -> Duration {
         self.at.elapsed()
@@ -502,6 +508,7 @@ impl Reading {
     /// of `point` and `snap` alone.
     pub fn apply(&self, old: &Reading, point: &mut Point, snap: &mut Snapshot) {
         let secs = self.at.duration_since(old.at).as_secs_f64().max(0.001);
+        let old_container = old.container.as_ref();
         let (old, cur) = (&old.counters, &self.counters);
         let rate = |a: u64, b: u64| b.saturating_sub(a) as f64 / secs;
         let m = |k: &str| self.mem.get(k).copied().unwrap_or(0);
@@ -518,30 +525,35 @@ impl Reading {
             true
         });
         snap.mem_total = m("MemTotal");
-        snap.mem_available = m("MemAvailable");
-        snap.mem_cached = m("Cached") + m("Buffers") + m("SReclaimable");
-        snap.memory = mem_parts(m("MemTotal"), m("MemAvailable"), m("MemFree"));
-        snap.swap_total = m("SwapTotal");
+        snap.mem_available = Some(m("MemAvailable"));
+        snap.mem_cached = Some(m("Cached") + m("Buffers") + m("SReclaimable"));
+        let memory = mem_parts(m("MemTotal"), m("MemAvailable"), m("MemFree"));
+        point.mem_used = Some(memory.used);
+        snap.memory = Some(memory);
+        snap.swap_total = Some(m("SwapTotal"));
 
         point.t = self.t;
-        (point.cpu, point.user, point.system, point.iowait) =
-            pct.first().copied().unwrap_or_default();
+        let (cpu, user, system, iowait) = pct.first().copied().unwrap_or_default();
+        (point.cpu, point.user) = (Some(cpu), Some(user));
+        (point.system, point.iowait) = (Some(system), Some(iowait));
         point.threads = snap.cores.iter().map(|c| c.round() as u8).collect();
-        point.mem_used = snap.memory.used;
-        point.swap_used = m("SwapTotal").saturating_sub(m("SwapFree"));
-        point.swap_in = rate(old.swap_in, cur.swap_in);
-        point.swap_out = rate(old.swap_out, cur.swap_out);
-        point.disk_read = rate(old.disk[0], cur.disk[0]);
-        point.disk_write = rate(old.disk[1], cur.disk[1]);
+        point.swap_used = Some(m("SwapTotal").saturating_sub(m("SwapFree")));
+        point.swap_in = Some(rate(old.swap_in, cur.swap_in));
+        point.swap_out = Some(rate(old.swap_out, cur.swap_out));
+        point.disk_read = Some(rate(old.disk[0], cur.disk[0]));
+        point.disk_write = Some(rate(old.disk[1], cur.disk[1]));
         let ops = cur.disk[2].saturating_sub(old.disk[2]);
-        point.disk_wait_ms = if ops == 0 {
+        point.disk_wait_ms = Some(if ops == 0 {
             0.0
         } else {
             cur.disk[3].saturating_sub(old.disk[3]) as f64 / ops as f64
-        };
-        point.disk_util = (rate(old.disk[4], cur.disk[4]) / 10.0).min(100.0);
+        });
+        point.disk_util = Some((rate(old.disk[4], cur.disk[4]) / 10.0).min(100.0));
         (point.net_rx, point.net_tx) = physical_total(&snap.ifaces);
         point.net = active_rates(&snap.ifaces);
+        if let Some(c) = &self.container {
+            c.apply(old_container.unwrap_or(c), secs, point, snap);
+        }
     }
 }
 struct Cached {
@@ -569,6 +581,8 @@ pub struct Sampler {
     ifaces: HashMap<String, IfaceDetails>,
     ifaces_read: Option<Instant>,
     pub page: u64,
+    /// The container to report on; None is the whole machine.
+    pub cgroup: Option<Cgroup>,
     hz: f64,
     host: String,
     kernel: String,
@@ -580,7 +594,7 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    pub fn new() -> Self {
+    pub fn new(cgroup: Option<Cgroup>) -> Self {
         use nix::unistd::{SysconfVar, sysconf};
         let conf = |v, d| sysconf(v).ok().flatten().unwrap_or(d) as u64;
         let users = read("/etc/passwd")
@@ -608,6 +622,7 @@ impl Sampler {
             ifaces: HashMap::new(),
             ifaces_read: None,
             page: conf(SysconfVar::PAGE_SIZE, 4096),
+            cgroup,
             hz: conf(SysconfVar::CLK_TCK, 100) as f64,
             host: read("/proc/sys/kernel/hostname").unwrap_or_default(),
             kernel: read("/proc/sys/kernel/osrelease").unwrap_or_default(),
@@ -644,7 +659,7 @@ impl Sampler {
     }
 
     pub fn system(&mut self) -> (Point, Snapshot) {
-        let new = Reading::take(self.page);
+        let new = Reading::take(self.page, self.cgroup.as_ref());
         self.refresh_ifaces(&new.counters.net, new.t);
         let mut ifaces: Vec<Iface> = new
             .counters
@@ -655,6 +670,10 @@ impl Sampler {
                 Iface { name: name.clone(), rx: 0.0, tx: 0.0, count: *count, details }
             })
             .collect();
+        let container = self.cgroup.as_ref().map(|_| Container {
+            host_network: container::adopt_ifaces(&mut ifaces, Path::new("/sys/class/net")),
+            ..Default::default()
+        });
         // Hardware first, then the virtual ones we can name, then the rest.
         ifaces.sort_by(|a, b| {
             let key = |i: &Iface| (!i.details.physical, i.details.kind.is_none());
@@ -677,31 +696,35 @@ impl Sampler {
         let nvidia = self.nvidia.poll(&cards, self.procs_primed());
         self.nvidia_use = nvidia::by_process(&nvidia);
         let drm = Path::new("/sys/class/drm");
-        let gpus = gpus(drm, &temps, &mut self.gpu_names, &cards, &nvidia);
+        let mut gpus = gpus(drm, &temps, &mut self.gpu_names, &cards, &nvidia);
+        if self.cgroup.is_some() {
+            gpus.retain(container::passed_in);
+        }
         temps.extend(gpus.iter().filter_map(nvidia_sensor));
         let ncpu = new.counters.cpu.len().saturating_sub(1);
 
         let mut point = Point {
-            load1: load[0],
+            load1: Some(load[0]),
             proc_total: count_procs(Path::new("/proc")),
             thread_total: parse_threads(&loadavg),
             cpu_temp,
             temps: temps.iter().map(|s| (s.id.clone(), s.value)).collect(),
             fans: fans.iter().map(|f| f.value as u32).collect(),
             gpus: gpus.iter().filter(|g| !g.asleep).map(|g| (g.id.clone(), g.point())).collect(),
-            psi_cpu: psi_cpu.some10,
-            psi_mem: psi_mem.some10,
-            psi_io: psi_io.some10,
+            psi_cpu: Some(psi_cpu.some10),
+            psi_mem: Some(psi_mem.some10),
+            psi_io: Some(psi_io.some10),
             ..Default::default()
         };
         let mut snap = Snapshot {
+            container,
             host: self.host.clone(),
             kernel: self.kernel.clone(),
             cpu_model: self.cpu_model.clone(),
             uptime: read("/proc/uptime")
                 .and_then(|s| s.split(' ').next()?.parse().ok())
                 .unwrap_or(0.0),
-            load,
+            load: Some(load),
             core_mhz: (0..ncpu)
                 .map(|i| {
                     num::<f64>(format!(
@@ -712,9 +735,9 @@ impl Sampler {
                 })
                 .collect(),
             max_mhz: self.max_mhz,
-            psi_cpu,
-            psi_mem,
-            psi_io,
+            psi_cpu: Some(psi_cpu),
+            psi_mem: Some(psi_mem),
+            psi_io: Some(psi_io),
             temps,
             fans,
             mounts: self.mounts(),
@@ -1142,6 +1165,7 @@ mod tests {
                     ..Default::default()
                 },
                 mem: [("MemTotal".to_string(), 100)].into(),
+                container: None,
             }
         };
         let (first, mid, late) = (reading(0, 0, 0), reading(500, 0, 0), reading(750, 0, 0));
@@ -1156,12 +1180,12 @@ mod tests {
             };
             let ifaces = vec![iface("eth0"), iface("gone")];
             let mut snap = Snapshot { uptime: 9.0, ifaces, ..Default::default() };
-            let mut point = Point { load1: 1.5, ..Default::default() };
+            let mut point = Point { load1: Some(1.5), ..Default::default() };
             new.apply(old, &mut point, &mut snap);
             // Only what the reading covers is replaced.
-            assert_eq!((point.load1, snap.uptime, snap.ifaces.len()), (1.5, 9.0, 1));
+            assert_eq!((point.load1, snap.uptime, snap.ifaces.len()), (Some(1.5), 9.0, 1));
             assert_eq!((point.t, snap.mem_total), (new.t, 100));
-            (point.cpu, point.threads[0], point.disk_read, point.net_rx)
+            (point.cpu.unwrap(), point.threads[0], point.disk_read.unwrap(), point.net_rx)
         };
         assert_eq!(rates(&mid, &late), (0.0, 0, 0.0, 0.0));
         assert_eq!(rates(&late, &last), (80.0, 80, 4000.0, 4000.0));
@@ -1200,7 +1224,7 @@ mod tests {
             io.lines().find_map(|l| l.strip_prefix("write_bytes:")).unwrap().trim().parse::<u64>().unwrap()
         };
         let before = written();
-        let procs = Sampler::new().procs();
+        let procs = Sampler::new(None).procs();
         let me = procs.iter().find(|p| p.pid == std::process::id()).unwrap();
         // Other tests write files meanwhile, so the count can move.
         assert!((before..=written()).contains(&me.write_total.unwrap()));

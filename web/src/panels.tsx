@@ -6,7 +6,7 @@ import { MemoryBreakdown } from "./MemoryBreakdown";
 import { ProcessCountsPanel, isKernel } from "./ProcessCounts";
 import { Meter, type Series, SmallCharts, TimeChart } from "./charts";
 import { type Gpu, type Iface, type Point, type Proc, type Snapshot, diagnose, ifaceRate, nameSensors } from "./data";
-import { type Prefs, type SetPrefs, bytes, count, duration, isHidden, memBase, mhz, ms, netRate, pct, procCpu, rate, rpm, showKernel, temp, watts } from "./prefs";
+import { type Prefs, type SetPrefs, bytes, count, cpus, duration, isHidden, kernelSeen, memBase, mhz, ms, netRate, pct, procCpu, rate, rpm, showKernel, temp, watts } from "./prefs";
 import { Link, type Page } from "./router";
 
 export interface ViewProps { snap: Snapshot; points: Point[]; procs: Proc[] | null; minutes: number }
@@ -299,18 +299,19 @@ function Network({ snap, points, minutes, prefs, set }: ViewProps & { prefs: Pre
   );
 }
 
+const orDash = (v: number | null) => (v == null ? "–" : bytes(v));
 function Stats({ snap, points }: ViewProps) {
   const now = points[points.length - 1];
   const cpuTemp = steady(points, (p) => p.cpu_temp);
   const fans = now.fans.map((f, i) => steady(points, (p) => p.fans[i]) ?? f);
   return (
     <div className="stats">
-      <Stat to="cpu" label="CPU" value={<Live value={steady(points, (p) => p.cpu)} format={pct} />} sub={`Load ${snap.load.map((l) => l.toFixed(1)).join("  ")}`} />
-      <Stat to="memory" label="Memory" value={<Live value={(now.mem_used / snap.mem_total) * 100} format={pct} />} sub={`${bytes(snap.mem_available)} available`} />
-      <Stat to="memory" label="Swap" value={snap.swap_total ? <Live value={(now.swap_used / snap.swap_total) * 100} format={pct} /> : "Off"} sub={`${bytes(now.swap_used)} of ${bytes(snap.swap_total)}`} />
-      <Stat to="disk" label="Disk busy" value={<Live value={steady(points, (p) => p.disk_util)} format={pct} />} sub={`${ms(steady(points, (p) => p.disk_wait_ms) ?? 0)} per request`} />
-      <Stat to="temperature" label="CPU temperature" value={<Live value={cpuTemp} format={temp} />} sub={cpuTemp == null ? "No sensor" : "Package"} />
-      <Stat to="temperature" label="Fans" value={<Live value={fans.length ? Math.max(...fans) : null} format={rpm} />} sub={fans.length ? fans.map(count).join(" / ") : "No sensor"} />
+      <Stat to="cpu" label="CPU" value={<Live value={steady(points, (p) => p.cpu)} format={pct} />} sub={snap.load ? `Load ${snap.load.map((l) => l.toFixed(1)).join("  ")}` : `of ${cpus(snap.container?.cpus)}`} />
+      <Stat to="memory" label="Memory" value={<Live value={now.mem_used == null ? null : (now.mem_used / snap.mem_total) * 100} format={pct} />} sub={`${orDash(snap.mem_available)} available`} />
+      <Stat to="memory" label="Swap" value={snap.swap_total === 0 ? "Off" : <Live value={now.swap_used == null || !snap.swap_total ? null : (now.swap_used / snap.swap_total) * 100} format={pct} />} sub={`${orDash(now.swap_used)} of ${orDash(snap.swap_total)}`} />
+      {!snap.container && <Stat to="disk" label="Disk busy" value={<Live value={steady(points, (p) => p.disk_util)} format={pct} />} sub={`${ms(steady(points, (p) => p.disk_wait_ms) ?? 0)} per request`} />}
+      {!snap.container && <Stat to="temperature" label="CPU temperature" value={<Live value={cpuTemp} format={temp} />} sub={cpuTemp == null ? "No sensor" : "Package"} />}
+      {!snap.container && <Stat to="temperature" label="Fans" value={<Live value={fans.length ? Math.max(...fans) : null} format={rpm} />} sub={fans.length ? fans.map(count).join(" / ") : "No sensor"} />}
     </div>
   );
 }
@@ -426,36 +427,44 @@ interface Panel { name: string; w: number; h: number; minW?: number; minH?: numb
 const chartOf = ({ points, minutes }: ViewProps) => ({ points, minutes });
 const chart = (name: string, render: Panel["render"], has?: Panel["has"]): Panel => ({ name, w: 4, h: 12, minW: 2, minH: 8, has, render });
 
+/** For what a container has no figures of its own for. */
+const wholeMachine = (s: Snapshot) => !s.container;
+const HOST_ONLY = "describe the host, so they aren't shown for a container.";
+
 /** Everything that can go on the main screen. Saved layouts refer to these keys. */
 export const PANELS: Record<string, Panel> = {
   stats: { name: "Key numbers", w: 12, h: 5, minW: 3, minH: 5, render: (v) => <Stats {...v} /> },
   cpu: chart("CPU", (v) => <TimeChart {...chartOf(v)} to="cpu" title="CPU" series={CPU} format={pct} max={100} hint="Share of total capacity" />),
   memory: chart("Memory", (v) => <TimeChart {...chartOf(v)} to="memory" title="Memory" series={MEMORY} format={bytes} exact unit={memBase()} hint="In use, not counting cache" />),
-  "memory-breakdown": { name: "Memory breakdown", w: 4, h: 18, minW: 2, minH: 5, render: (v) => <MemoryBreakdown snap={v.snap} link /> },
+  "memory-breakdown": { name: "Memory breakdown", w: 4, h: 18, minW: 2, minH: 5, has: (s) => s.memory != null, render: (v) => <MemoryBreakdown snap={v.snap} link /> },
   stalled: chart("Time stalled", (v) => <TimeChart {...chartOf(v)} {...STALLED} series={PRESSURE} />),
-  disk: chart("Disk throughput", (v) => <TimeChart {...chartOf(v)} to="disk" title="Disk throughput" series={DISK} format={rate} floor={1e6} />),
+  disk: chart("Disk throughput", (v) => <TimeChart {...chartOf(v)} to="disk" title="Disk throughput" series={DISK} format={rate} floor={1e6} />, wholeMachine),
   swap: chart("Swap throughput", (v) => <TimeChart {...chartOf(v)} to="memory" title="Swap throughput" series={SWAP} format={rate} floor={1e6} />),
-  network: chart("Network", (v) => <TimeChart {...chartOf(v)} to="network" title="Network" series={NET} format={netRate} floor={1.25e5} hint="Physical interfaces only" />),
+  network: chart("Network", (v) => <TimeChart {...chartOf(v)} to="network" title="Network" series={NET} format={netRate} floor={1.25e5} hint={v.snap.container && !v.snap.container.host_network ? "The container's own interfaces" : "Physical interfaces only"} />),
   temperature: chart("Temperature", (v) => <Temperatures {...chartOf(v)} snap={v.snap} to="temperature" />, (s) => s.temps.length > 0),
   fans: chart("Fan speed", (v) => <Fans {...chartOf(v)} snap={v.snap} to="temperature" />, (s) => s.fans.length > 0),
   gpu: chart("GPU", (v) => <GpuLoad {...chartOf(v)} snap={v.snap} to="gpu" />, (s) => s.gpus.some((g) => g.supported)),
-  latency: chart("Disk response time", (v) => <TimeChart {...chartOf(v)} to="disk" title="Disk response time" series={LATENCY} format={ms} floor={5} hint="Average time per request, including queueing" />),
+  latency: chart("Disk response time", (v) => <TimeChart {...chartOf(v)} to="disk" title="Disk response time" series={LATENCY} format={ms} floor={5} hint="Average time per request, including queueing" />, wholeMachine),
   "top-cpu": { name: "Top applications by CPU", w: 6, h: 21, minW: 4, minH: 8, render: (v) => <TopApps title="Top applications by CPU" procs={v.procs} by={byCpu} /> },
   "top-memory": { name: "Top applications by memory", w: 6, h: 21, minW: 4, minH: 8, render: (v) => <TopApps title="Top applications by memory" procs={v.procs} by={byMemory} /> },
   "top-disk": { name: "Top applications by disk", w: 6, h: 21, minW: 4, minH: 8, render: (v) => <TopApps title="Top applications by disk" procs={v.procs} by={byDisk} /> },
   "process-counts": { name: "Process counts", w: 4, h: 17, minW: 2, minH: 5, render: (v) => <ProcessCountsPanel procs={v.procs} /> },
-  "process-history": chart("Processes over time", (v) => <TimeChart {...chartOf(v)} to="processes" title="Processes over time" series={PROCESSES} format={count} exact floor={10} note={showKernel() ? undefined : "Includes kernel threads."} />),
-  threads: { name: "Usage by thread", w: 12, h: 26, minW: 4, minH: 8, render: (v) => <Threads {...v} /> },
+  "process-history": chart("Processes over time", (v) => <TimeChart {...chartOf(v)} to="processes" title="Processes over time" series={PROCESSES} format={count} exact floor={10} note={showKernel() || !kernelSeen() ? undefined : "Includes kernel threads."} />),
+  threads: { name: "Usage by thread", w: 12, h: 26, minW: 4, minH: 8, has: wholeMachine, render: (v) => <Threads {...v} /> },
   "sensor-charts": { name: "Temperature by sensor", w: 12, h: 21, minW: 4, minH: 9, has: (s) => s.temps.length > 0, render: (v) => <SensorCharts {...v} /> },
   sensors: { name: "Temperature sensors", w: 4, h: 14, minW: 2, minH: 5, has: (s) => s.temps.length > 0, render: (v) => <Sensors snap={v.snap} /> },
-  storage: { name: "Storage", w: 4, h: 14, minW: 2, minH: 5, render: (v) => <Storage snap={v.snap} /> },
-  power: { name: "Graphics and battery", w: 4, h: 14, minW: 2, minH: 5, render: (v) => <GraphicsAndBattery snap={v.snap} /> },
+  storage: { name: "Storage", w: 4, h: 14, minW: 2, minH: 5, has: wholeMachine, render: (v) => <Storage snap={v.snap} /> },
+  power: { name: "Graphics and battery", w: 4, h: 14, minW: 2, minH: 5, has: (s) => !s.container || s.gpus.length > 0, render: (v) => <GraphicsAndBattery snap={v.snap} /> },
   interfaces: { name: "Network interfaces", w: 4, h: 14, minW: 2, minH: 5, render: (v) => <Interfaces snap={v.snap} /> },
   system: {
     name: "System", w: 12, h: 5, minW: 3, minH: 4,
-    render: ({ snap }) => <Facts items={[["Processor", snap.cpu_model], ["Kernel", snap.kernel], ["Uptime", duration(snap.uptime)], ["Power profile", snap.power_profile], ["CPU governor", snap.governor]]} />,
+    render: ({ snap }) => <Facts items={[["Processor", snap.cpu_model], ["Kernel", snap.kernel], [snap.container ? "Host uptime" : "Uptime", duration(snap.uptime)], ["Power profile", snap.power_profile], ["CPU governor", snap.governor]]} />,
   },
 };
+
+const cpuFacts = ({ container: c, load, cores }: Snapshot): [string, string | null | false][] => (c
+  ? [[c.cpu_limited ? "Limit" : "No limit, host has", cpus(c.cpus)], ["Held back by its quota", c.throttled != null && `${pct(c.throttled)} of the time slices`]]
+  : [["Load, 1 / 5 / 15 min", load && load.join(" / ")], ["Threads", String(cores.length)]]);
 
 export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; prefs: Prefs; set: SetPrefs }) {
   const { snap, points } = v;
@@ -465,18 +474,18 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
     case "cpu":
       return (
         <>
-          <Facts items={[["Processor", snap.cpu_model], ["Load, 1 / 5 / 15 min", snap.load.join(" / ")], ["Threads", String(snap.cores.length)], ["Power profile", snap.power_profile], ["Governor", snap.governor]]} />
+          <Facts items={[["Processor", snap.cpu_model], ...cpuFacts(snap), ["Power profile", snap.power_profile], ["Governor", snap.governor]]} />
           <div className="panels two">
             <TimeChart {...chart} title="Usage" series={CPU} format={pct} max={100} />
             <TimeChart {...chart} {...STALLED} series={CPU_STALL} />
           </div>
-          <Threads {...v} />
+          {!snap.container && <Threads {...v} />}
         </>
       );
     case "memory":
       return (
         <>
-          <Facts items={[["Installed", bytes(snap.mem_total)], ["In use", bytes(now.mem_used)], ["Available", bytes(snap.mem_available)], ["Cache", bytes(snap.mem_cached)], ["Swap", `${bytes(now.swap_used)} of ${bytes(snap.swap_total)}`]]} />
+          <Facts items={[[!snap.container ? "Installed" : snap.container.memory_limited ? "Limit" : "No limit, host has", bytes(snap.mem_total)], ["In use", orDash(now.mem_used)], ["Available", orDash(snap.mem_available)], ["Cache", orDash(snap.mem_cached)], ["Swap", `${orDash(now.swap_used)} of ${orDash(snap.swap_total)}`]]} />
           <MemoryBreakdown snap={snap} />
           <div className="panels three">
             <TimeChart {...chart} title="In use" series={MEMORY} format={bytes} exact unit={memBase()} />
@@ -486,6 +495,12 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
         </>
       );
     case "disk":
+      if (snap.container) return (
+        <>
+          <TimeChart {...chart} {...STALLED} series={DISK_STALL} />
+          <p className="dim">Disk throughput, response times and storage {HOST_ONLY}</p>
+        </>
+      );
       return (
         <>
           <div className="panels three">
@@ -499,11 +514,12 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
     case "network":
       return (
         <>
-          <TimeChart {...chart} title="Throughput" series={NET} format={netRate} floor={1.25e5} note={NET_NOTE} />
+          <TimeChart {...chart} title="Throughput" series={NET} format={netRate} floor={1.25e5} note={snap.container && !snap.container.host_network ? undefined : NET_NOTE} />
           <Network {...v} prefs={prefs} set={set} />
         </>
       );
     case "temperature":
+      if (snap.container) return <p className="empty">Temperatures and fans {HOST_ONLY}</p>;
       return (
         <>
           <div className={`panels ${snap.fans.length ? "two" : ""}`}>
@@ -516,7 +532,7 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
     case "gpu":
       return snap.gpus.length
         ? snap.gpus.map((g) => <GpuDetail key={g.id} gpu={g} points={points} minutes={v.minutes} procs={v.procs} />)
-        : <p className="empty">Nothing to show. No GPU was found on this machine.</p>;
+        : <p className="empty">Nothing to show. {snap.container ? "No GPU is passed in to this container." : "No GPU was found on this machine."}</p>;
     case "processes":
       return (
         <>
@@ -524,7 +540,7 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
             <TimeChart {...chart} title="Processes over time" series={PROCESSES} format={count} exact floor={10} />
             <TimeChart {...chart} title="Threads over time" series={PROC_THREADS} format={count} exact floor={10} />
           </div>
-          {!prefs.procKernel && <p className="dim">The graphs include kernel threads, which are hidden from the counts and list below.</p>}
+          {!prefs.procKernel && kernelSeen() && <p className="dim">The graphs include kernel threads, which are hidden from the counts and list below.</p>}
         </>
       );
     default:

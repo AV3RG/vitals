@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { Proc } from "./data";
-import { showKernel } from "./prefs";
+import { kernelSeen, showKernel } from "./prefs";
 import { Link } from "./router";
 
 const STATE_NAMES = {
@@ -10,7 +10,7 @@ const STATE_NAMES = {
 export type ProcState = keyof typeof STATE_NAMES;
 const CODES: Record<string, ProcState> = { R: "running", S: "sleeping", D: "disk", I: "idle", T: "stopped", t: "stopped", Z: "zombie" };
 
-export const isKernel = (p: Proc) => p.pid === 2 || p.ppid === 2; // kthreadd and its children
+export const isKernel = (p: Proc) => kernelSeen() && (p.pid === 2 || p.ppid === 2); // kthreadd and its children
 /** Every process has exactly one of these, so the counts add up to the total. */
 export const stateOf = (p: Proc): ProcState => CODES[p.state] ?? "other";
 
