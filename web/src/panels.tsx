@@ -17,6 +17,7 @@ const CPU: Series[] = [
   { label: "Kernel", slot: 2, get: (p) => p.system },
   { label: "Waiting on disk", slot: 3, get: (p) => p.iowait },
 ];
+const CPU_POWER: Series[] = [{ label: "Power", slot: 1, get: (p) => p.cpu_watts }];
 const MEMORY: Series[] = [
   { label: "RAM", slot: 1, get: (p) => p.mem_used },
   { label: "Swap", slot: 2, get: (p) => p.swap_used },
@@ -319,6 +320,8 @@ type ChartView = Pick<ViewProps, "snap" | "points" | "minutes"> & { to?: Page };
 const STALLED = { title: "Time stalled", format: pct, exact: true, max: 100, hint: "Share of time some work was stuck waiting, 10 second average" };
 const Temperatures = ({ snap, ...c }: ChartView) =>
   <TimeChart {...c} title="Temperature" series={useTempSeries(snap)} format={temp} max={100} />;
+const CpuPower = ({ points, minutes, to, title }: Omit<ChartView, "snap"> & { title: string }) =>
+  <TimeChart points={points} minutes={minutes} to={to} title={title} series={CPU_POWER} format={watts} floor={10} hint="The whole processor package, which can include integrated graphics" />;
 const Fans = ({ snap, ...c }: ChartView) =>
   <TimeChart {...c} title="Fan speed" series={useFanSeries(snap)} format={rpm} floor={1000} />;
 const GpuLoad = ({ snap, ...c }: ChartView) =>
@@ -430,6 +433,7 @@ const chart = (name: string, render: Panel["render"], has?: Panel["has"]): Panel
 export const PANELS: Record<string, Panel> = {
   stats: { name: "Key numbers", w: 12, h: 5, minW: 3, minH: 5, render: (v) => <Stats {...v} /> },
   cpu: chart("CPU", (v) => <TimeChart {...chartOf(v)} to="cpu" title="CPU" series={CPU} format={pct} max={100} hint="Share of total capacity" />),
+  "cpu-power": chart("CPU power", (v) => <CpuPower {...chartOf(v)} to="cpu" title="CPU power" />, (s) => s.cpu_power === "readable"),
   memory: chart("Memory", (v) => <TimeChart {...chartOf(v)} to="memory" title="Memory" series={MEMORY} format={bytes} exact unit={memBase()} hint="In use, not counting cache" />),
   "memory-breakdown": { name: "Memory breakdown", w: 4, h: 18, minW: 2, minH: 5, render: (v) => <MemoryBreakdown snap={v.snap} link /> },
   stalled: chart("Time stalled", (v) => <TimeChart {...chartOf(v)} {...STALLED} series={PRESSURE} />),
@@ -465,11 +469,13 @@ export function Detail({ page, prefs, set, ...v }: ViewProps & { page: Page; pre
     case "cpu":
       return (
         <>
-          <Facts items={[["Processor", snap.cpu_model], ["Load, 1 / 5 / 15 min", snap.load.join(" / ")], ["Threads", String(snap.cores.length)], ["Power profile", snap.power_profile], ["Governor", snap.governor]]} />
+          <Facts items={[["Processor", snap.cpu_model], ["Load, 1 / 5 / 15 min", snap.load.join(" / ")], ["Threads", String(snap.cores.length)], ["Power", maybe(steady(points, (p) => p.cpu_watts), watts)], ["Power profile", snap.power_profile], ["Governor", snap.governor]]} />
           <div className="panels two">
             <TimeChart {...chart} title="Usage" series={CPU} format={pct} max={100} />
             <TimeChart {...chart} {...STALLED} series={CPU_STALL} />
+            {points.some((p) => p.cpu_watts != null) && <CpuPower {...chart} title="Power" />}
           </div>
+          {snap.cpu_power === "denied" && <p className="dim">This processor reports its power use, but Vitals isn't allowed to read it. "CPU power" in the README explains how to allow that, and the risk.</p>}
           <Threads {...v} />
         </>
       );

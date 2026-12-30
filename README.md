@@ -47,6 +47,10 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
 - GPU load, memory, power and clocks come from the `amdgpu` driver, as does GPU
   use by process. A sleeping GPU is left alone and shown as asleep. Other users'
   processes need root to read.
+- CPU power in watts comes from the processor's energy counters. Only root may read
+  them, so it is off until you [allow it](#cpu-power). In the API it is
+  `.point.cpu_watts`, or null with the reason in `.snap.cpu_power`: `denied`, or
+  `unavailable` when the machine has no such counters. It is measured once a second.
 - NVIDIA cards work with NVIDIA's own driver, version 510 or newer, through its
   NVML library (`libnvidia-ml.so.1`), which is only looked for when there is
   such a card. This has not been tested on real hardware yet. By process, only
@@ -94,6 +98,52 @@ theme = "dark"          # names and values as in an exported settings file
 - History uses at most about 32 MB, so a machine with very many sensors or
   interfaces may keep less than 30 or 60 minutes. Graphs of single processes
   always cover up to 15 minutes.
+
+## CPU power
+
+Linux lets only root read the processor's energy counters because of the PLATYPUS
+attack ([CVE-2020-8694](https://nvd.nist.gov/vuln/detail/CVE-2020-8694)): fine-grained
+power readings can reveal what other programs are doing, even encryption keys.
+Allowing it is your choice, and `install.sh` never does it. It gives access to:
+
+- **every program run by a member of the `vitals-power` group**, not just Vitals. They
+  can read the counters directly, as often as they like, which is what the attack
+  needs. Add only the user that runs Vitals.
+- **anyone who can open the page**, as there is no login. They get the average of
+  each second, now and in the history.
+
+[`vitals-cpu-power.rules`](vitals-cpu-power.rules) is a udev rule that lets the group
+read the counters of whole processor packages, and nothing else. udev applies it
+again at every boot. To set it up, run this here as the user that runs Vitals:
+
+```sh
+sudo groupadd --system vitals-power
+sudo usermod -aG vitals-power "$USER"
+sudo install -m 644 vitals-cpu-power.rules /etc/udev/rules.d/70-vitals-cpu-power.rules
+sudo udevadm control --reload
+sudo udevadm trigger --settle --subsystem-match=powercap --action=add
+```
+
+**Then reboot.** A user service gets its groups from the user manager, which reads
+them only when it starts, so restarting Vitals isn't enough. Logging out isn't either
+if lingering is on (`loginctl show-user "$USER" -p Linger`). Instead of rebooting,
+`sudo systemctl restart "user@$(id -u).service"` works too, but it stops all your
+user services and can end your desktop session.
+
+To check, `ls -lL /sys/class/powercap/intel-rapl:0/energy_uj` should show
+`-r--r-----` and `vitals-power`. With SELinux, as on Fedora, the rule may be blocked;
+`sudo ausearch -m avc -ts boot` shows that.
+
+To undo it, run this and reboot, so that running programs lose the group too:
+
+```sh
+sudo rm /etc/udev/rules.d/70-vitals-cpu-power.rules
+sudo udevadm control --reload
+sudo chmod 400 /sys/class/powercap/intel-rapl:*/energy_uj
+sudo chgrp root /sys/class/powercap/intel-rapl:*/energy_uj
+sudo gpasswd -d "$USER" vitals-power
+sudo groupdel vitals-power
+```
 
 ## Licence
 

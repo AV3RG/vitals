@@ -15,6 +15,8 @@ export interface Point {
   /** [down, up] by interface; idle ones are left out, so read it with ifaceRate. */
   net: Record<string, [number, number]>;
   cpu_temp: number | null;
+  /** All processor packages together; null when it can't be read. */
+  cpu_watts: number | null;
   temps: Record<string, number>;
   fans: number[];
   /** Keyed by GPU id; a sleeping GPU has no entry. */
@@ -41,6 +43,8 @@ export interface Gpu {
 export interface Snapshot {
   host: string; kernel: string; cpu_model: string; uptime: number;
   load: number[]; cores: number[]; core_mhz: number[]; max_mhz: number;
+  /** Whether cpu_watts can be read. Denied means it exists, but only root may read it. */
+  cpu_power: "unavailable" | "denied" | "readable";
   mem_total: number; mem_available: number; mem_cached: number; swap_total: number;
   /** Adds up to exactly mem_total. */
   memory: { used: number; reclaimable: number; free: number };
