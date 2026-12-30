@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const SECTOR: u64 = 512;
 /// Addresses, state and link speed change rarely, so they are not read every tick.
 const IFACE_DETAILS: Duration = Duration::from_secs(5);
+/// CPU energy readings further apart than this aren't turned into watts.
+const ENERGY_GAP: Duration = Duration::from_secs(5);
 
 pub fn read(p: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim_end().to_string())
@@ -70,6 +72,8 @@ pub struct Point {
     /// out to keep history small; `Iface::since` tells idle from not there yet.
     pub net: BTreeMap<String, [u64; 2]>,
     pub cpu_temp: Option<f64>,
+    /// All processor packages together. None when it can't be read; see `CpuPower`.
+    pub cpu_watts: Option<f64>,
     /// Keyed by sensor id, since sensors come and go as a GPU sleeps and wakes.
     pub temps: BTreeMap<String, f64>,
     pub fans: Vec<u32>,
@@ -164,6 +168,17 @@ pub struct Gpu {
     /// NVIDIA's P0 (fastest) to P15. amdgpu only has a setting, not a state.
     pub perf_state: Option<u8>,
 }
+/// Whether the processor's energy counters can be read.
+#[derive(Clone, Copy, Serialize, Default, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum CpuPower {
+    /// This machine has none, or they don't work.
+    #[default]
+    Unavailable,
+    /// There are some, but only root may read them unless the README's steps are followed.
+    Denied,
+    Readable,
+}
 /// Everything about an interface that changes rarely.
 #[derive(Clone, Serialize, Default)]
 pub struct IfaceDetails {
@@ -209,6 +224,7 @@ pub struct Snapshot {
     pub cores: Vec<f64>,
     pub core_mhz: Vec<f64>,
     pub max_mhz: f64,
+    pub cpu_power: CpuPower,
     pub mem_total: u64,
     pub mem_available: u64,
     pub mem_cached: u64,
@@ -436,6 +452,68 @@ fn activity(a: &BlockCount, b: &BlockCount, secs: f64) -> Option<Activity> {
     Some(Activity { read: d(0)?, write: d(1)?, util: (d(2)? / 10.0).min(100.0) })
 }
 
+/// Microjoules used so far and the highest the counter goes, by package.
+type Packages = BTreeMap<String, [u64; 2]>;
+/// Only whole packages: a child such as `core` is already part of one, `psys` covers
+/// more than the processor, and intel-rapl-mmio shows the same packages again. If one
+/// package can't be read there is no total, so none are returned.
+fn packages(powercap: &Path) -> (CpuPower, Packages) {
+    let (mut found, mut denied, mut failed) = (Packages::new(), false, false);
+    for d in dirs(powercap) {
+        let zone = base(&d);
+        let top = zone
+            .strip_prefix("intel-rapl:")
+            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+        if !top || !read(d.join("name")).is_some_and(|n| n.starts_with("package-")) {
+            continue;
+        }
+        match fs::read_to_string(d.join("energy_uj")).map(|s| s.trim().parse()) {
+            Ok(Ok(uj)) => {
+                found.insert(zone, [uj, num(d.join("max_energy_range_uj")).unwrap_or(0)]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied = true,
+            _ => failed = true,
+        }
+    }
+    if denied {
+        (CpuPower::Denied, Packages::new())
+    } else if failed || found.is_empty() {
+        (CpuPower::Unavailable, Packages::new())
+    } else {
+        (CpuPower::Readable, found)
+    }
+}
+struct Energy {
+    at: Instant,
+    /// Time since boot, which unlike `at` goes on during suspend.
+    boot: Duration,
+    packages: Packages,
+}
+impl Energy {
+    fn take(powercap: &Path) -> (CpuPower, Self) {
+        use nix::time::{ClockId, clock_gettime};
+        let at = Instant::now();
+        let boot = clock_gettime(ClockId::CLOCK_BOOTTIME).map(Duration::from).unwrap_or_default();
+        let (state, packages) = packages(powercap);
+        (state, Self { at, boot, packages })
+    }
+    /// None after a suspend, which can reset the counters and would look like a wrap.
+    fn watts_since(&self, old: &Energy) -> Option<f64> {
+        let passed = self.at.duration_since(old.at);
+        let suspended = self.boot.saturating_sub(old.boot).saturating_sub(passed);
+        let same = !self.packages.is_empty() && self.packages.keys().eq(old.packages.keys());
+        if !same || passed.is_zero() || passed > ENERGY_GAP || suspended > Duration::from_millis(100) {
+            return None;
+        }
+        let mut used = 0;
+        for ([was, _], [now, max]) in old.packages.values().zip(self.packages.values()) {
+            // The counter starts again from 0 after its highest value.
+            used += now.checked_sub(*was).or_else(|| Some(max.checked_sub(*was)? + now))?;
+        }
+        Some(used as f64 / 1e6 / passed.as_secs_f64())
+    }
+}
+
 #[derive(Default)]
 struct Counters {
     cpu: Vec<[u64; 8]>,
@@ -563,6 +641,7 @@ struct ProcCount {
 pub struct Sampler {
     prev: Option<Reading>,
     prev_blocks: Option<(Instant, HashMap<String, BlockCount>)>,
+    prev_energy: Option<Energy>,
     prev_procs: Option<(Instant, HashMap<u32, ProcCount>)>,
     prev_gpu: gpu_use::Before,
     cache: HashMap<u32, Cached>,
@@ -604,6 +683,7 @@ impl Sampler {
         Self {
             prev: None,
             prev_blocks: None,
+            prev_energy: None,
             prev_procs: None,
             prev_gpu: Default::default(),
             cache: HashMap::new(),
@@ -678,6 +758,9 @@ impl Sampler {
             .find(|s| matches!(s.chip.as_str(), "k10temp" | "zenpower" | "coretemp"))
             .or_else(|| temps.iter().find(|s| s.chip == "acpitz"))
             .map(|s| s.value);
+        let (cpu_power, energy) = Energy::take(Path::new("/sys/class/powercap"));
+        let cpu_watts = self.prev_energy.as_ref().and_then(|old| energy.watts_since(old));
+        self.prev_energy = Some(energy);
         let cards = nvidia::cards(Path::new("/sys/bus/pci/drivers/nvidia"));
         let nvidia = self.nvidia.poll(&cards, self.procs_primed());
         self.nvidia_use = nvidia::by_process(&nvidia);
@@ -694,6 +777,7 @@ impl Sampler {
             proc_total: count_procs(Path::new("/proc")),
             thread_total: parse_threads(&loadavg),
             cpu_temp,
+            cpu_watts,
             temps: temps.iter().map(|s| (s.id.clone(), s.value)).collect(),
             fans: fans.iter().map(|f| f.value as u32).collect(),
             gpus: gpus.iter().filter(|g| !g.asleep).map(|g| (g.id.clone(), g.point())).collect(),
@@ -720,6 +804,7 @@ impl Sampler {
                 })
                 .collect(),
             max_mhz: self.max_mhz,
+            cpu_power,
             psi_cpu,
             psi_mem,
             psi_io,
@@ -1278,6 +1363,69 @@ bad: 1 2",
         assert_eq!(activity(&a, &[a[0], a[1], 9000], 1.0).unwrap().util, 100.0);
         // One counter going back is enough to distrust the rest.
         assert_eq!(activity(&a, &[0, a[1] + 1, a[2]], 1.0), None);
+    }
+    /// A fake /sys/class/powercap with two packages and everything that isn't one.
+    #[test]
+    fn only_whole_packages_count_as_cpu_power() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("vitals-power-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |zone: &str, name: &str, energy: &str| {
+            let d = root.join(zone);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("name"), format!("{name}\n")).unwrap();
+            fs::write(d.join("max_energy_range_uj"), "1000\n").unwrap();
+            fs::write(d.join("energy_uj"), format!("{energy}\n")).unwrap();
+        };
+        let missing = packages(&root);
+        fs::create_dir_all(root.join("intel-rapl")).unwrap();
+        put("intel-rapl:0:0", "core", "1");
+        put("intel-rapl:2", "psys", "2");
+        put("intel-rapl-mmio:0", "package-0", "3");
+        let others = packages(&root);
+        put("intel-rapl:0", "package-0", "40");
+        put("intel-rapl:1", "package-1", "50");
+        let both = packages(&root);
+        put("intel-rapl:1", "package-1", "garbage");
+        let broken = packages(&root);
+        let file = root.join("intel-rapl:1/energy_uj");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = fs::read(&file).is_err().then(|| packages(&root)); // root may read it anyway
+        fs::remove_dir_all(&root).unwrap();
+
+        let none = (CpuPower::Unavailable, Packages::new());
+        assert_eq!([&missing, &others, &broken], [&none; 3]);
+        let found = [("intel-rapl:0".to_string(), [40, 1000]), ("intel-rapl:1".to_string(), [50, 1000])];
+        assert_eq!(both, (CpuPower::Readable, found.into()));
+        // The other package alone would look like the total.
+        assert!(denied.is_none_or(|d| d == (CpuPower::Denied, Packages::new())));
+        assert_eq!(serde_json::to_string(&CpuPower::Denied).unwrap(), "\"denied\"");
+    }
+    #[test]
+    fn cpu_watts_are_never_made_up() {
+        let start = Instant::now();
+        let max = 65_532_610_987;
+        // Milliseconds running and suspended, then microjoules by package.
+        let energy = |ms: u64, asleep: u64, uj: &[u64]| Energy {
+            at: start + Duration::from_millis(ms),
+            boot: Duration::from_millis(ms + asleep),
+            packages: uj.iter().enumerate().map(|(i, v)| (i.to_string(), [*v, max])).collect(),
+        };
+        let first = energy(0, 0, &[5_000_000, max - 1_000_000]);
+        let watts = |ms, asleep, uj: &[u64]| energy(ms, asleep, uj).watts_since(&first);
+        assert_eq!(watts(2000, 0, &[25_000_000, max]), Some(10.5));
+        assert_eq!(watts(500, 0, &[5_000_000, 4_000_000]), Some(10.0)); // the second wrapped
+        assert_eq!(watts(1000, 0, &[5_000_000, max - 1_000_000]), Some(0.0));
+        assert_eq!(watts(0, 0, &[5_000_000, max]), None);
+        assert_eq!(watts(6000, 0, &[25_000_000, max]), None);
+        assert_eq!(watts(1000, 3000, &[9, 9]), None);
+        assert_eq!(watts(1000, 0, &[25_000_000]), None);
+        assert_eq!(watts(1000, 0, &[]), None);
+        assert_eq!(energy(1000, 0, &[]).watts_since(&energy(0, 0, &[])), None);
+        // Without a known range a wrap can't be measured.
+        let mut lost = energy(1000, 0, &[1, max]);
+        lost.packages.get_mut("0").unwrap()[1] = 0;
+        assert_eq!(lost.watts_since(&first), None);
     }
     /// Fake device links and /sys/class/block. The mount points only need to exist.
     #[test]

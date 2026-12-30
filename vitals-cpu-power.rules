@@ -1,0 +1,4 @@
+# Lets the group vitals-power read how much energy the processor uses.
+# Read "CPU power" in the README first: this has a security cost.
+# Only whole packages match, not their parts. MODE and GROUP would only work on device nodes.
+ACTION=="add", SUBSYSTEM=="powercap", KERNEL=="intel-rapl:[0-9]*", ATTR{name}=="package-*", RUN+="/bin/chgrp vitals-power $sys$devpath/energy_uj", RUN+="/bin/chmod 0440 $sys$devpath/energy_uj"
