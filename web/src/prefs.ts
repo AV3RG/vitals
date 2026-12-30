@@ -38,7 +38,8 @@ export const DEFAULTS: Prefs = {
 
 /** Time constants in seconds; 0 is off. */
 export const SMOOTHING = [0, 1, 2, 4];
-const LIGHT = ["light", "solarized-light"];
+/** By name, as in theme.js, so that a new theme needs no list of light ones. */
+export const schemeOf = (theme: string) => (theme.endsWith("light") ? "light" : "dark");
 
 /** Keeps only known keys of the right type, so an old or edited save can't break the page. */
 export function clean(saved: unknown): Prefs {
@@ -93,7 +94,7 @@ export function usePrefs(server: Record<string, unknown> | undefined, keep: numb
       const root = document.documentElement;
       const theme = prefs.theme === "system" ? (media.matches ? "dark" : "light") : prefs.theme;
       Object.assign(root.dataset, {
-        theme, scheme: LIGHT.includes(theme) ? "light" : "dark", accent: prefs.accent, density: prefs.density,
+        theme, scheme: schemeOf(theme), accent: prefs.accent, density: prefs.density,
         font: prefs.font, lines: prefs.lines, gridlines: prefs.gridlines ? "on" : "off", charts: prefs.chartHeight,
         motion: prefs.animateGraphs ? "on" : "off",
       });

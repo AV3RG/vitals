@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Copy, X } from "lucide-react";
-import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Copy, LocateFixed, X } from "lucide-react";
+import { type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type ProcState, StateFilter, ZOMBIE_HELP, isKernel, nothingFound, stateOf } from "./ProcessCounts";
 import { SCAN_GAP_MS, type Series, Sparkline, TimeChart } from "./charts";
 import { copyText } from "./copy";
@@ -91,6 +91,12 @@ function tree(procs: Proc[], compare: (a: Row, b: Row) => number): Row[] {
   return out;
 }
 
+function ancestors(procs: Proc[], p: Proc): string[] {
+  const parents = parentsOf(procs), ids: string[] = [];
+  for (let a = parents.get(p); a; a = parents.get(a)) ids.push(procId(a));
+  return ids;
+}
+
 function unfolded(rows: Row[], open: (r: Row) => boolean): Row[] {
   let closed = Infinity; // depth of the closed row being skipped through
   return rows.filter((r) => {
@@ -115,6 +121,8 @@ const DISK: Series<ProcPoint>[] = [
   { label: "Read", slot: 1, get: (p) => p.read },
   { label: "Write", slot: 2, get: (p) => p.write },
 ];
+const GPU: Series<ProcPoint>[] = [{ label: "GPU", slot: 1, get: (p) => p.gpu }];
+const VRAM: Series<ProcPoint>[] = [{ label: "Video memory", slot: 1, get: (p) => p.vram }];
 /** Follows how Linux keeps these counters: see /proc/PID/io in proc.rst, and wait_task_zombie(). */
 const TOTALS = "Total read and written count disk use since the process started, plus child processes that ended and were cleared by it. "
   + "Written can include data deleted before it reached the disk.";
@@ -122,6 +130,8 @@ const NOTE = "Graphs start when this page opens.";
 function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; minutes: number }) {
   const points = useMemo(() => history.of(procId(proc), minutes), [proc, history, minutes]);
   const chart = { points, minutes, exact: true, gap: SCAN_GAP_MS, subject: procId(proc) }; // so they agree with the figures above
+  // Readings can stop while a GPU sleeps, so this goes by the past and not just by now.
+  const load = points.some((p) => p.gpu != null), vram = points.some((p) => p.vram != null);
   return (
     <>
       <p className="dim graph-note">{NOTE}</p>
@@ -130,6 +140,9 @@ function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; 
       {proc.read == null && proc.write == null
         ? <section className="panel"><header><h2>Disk</h2></header><p className="dim">Not readable for this process.</p></section>
         : <TimeChart {...chart} title="Disk" series={DISK} format={rate} floor={1e5} />}
+      {load && <TimeChart {...chart} title="GPU" series={GPU} format={pct} floor={100} />}
+      {vram && <TimeChart {...chart} title="Video memory" series={VRAM} format={bytes} unit={memBase()} floor={memBase() ** 2} />}
+      {!load && !vram && !proc.gpus && <section className="panel"><header><h2>GPU</h2></header><p className="dim">Not readable for this process.</p></section>}
     </>
   );
 }
@@ -164,6 +177,22 @@ const HistoryCell = memo(function HistoryCell({ row, group, history, minutes }: 
   return <td className="history"><Sparkline read={read} minutes={minutes} floor={100} label={sparkLabel} /></td>;
 });
 
+/** Where rows can be seen: below the top bar and above the follow bar. */
+const visibleSpan = (bar: HTMLElement | null) => [
+  document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0,
+  bar?.getBoundingClientRect().top ?? innerHeight,
+];
+function inView(row: HTMLElement, bar: HTMLElement | null) {
+  const { top, bottom } = row.getBoundingClientRect(), [from, to] = visibleSpan(bar);
+  return top >= from - 1 && bottom <= to + 1;
+}
+/** Scrolls as little as needed, but leaves room for the row to move a few places before it has to scroll again. */
+function reveal(row: HTMLElement, bar: HTMLElement | null) {
+  const { top, bottom, height } = row.getBoundingClientRect(), [from, to] = visibleSpan(bar);
+  const room = Math.min(3 * height, (to - from - height) / 2);
+  scrollBy({ top: top < from + room ? top - from - room : bottom - to + room, behavior: "instant" });
+}
+
 export function Processes({ procs, history, prefs, set, by: first = "cpu", counts }: {
   procs: Proc[] | null; history: ProcHistory; prefs: Prefs; set: SetPrefs; by?: SortKey; counts?: boolean;
 }) {
@@ -179,6 +208,14 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
   const isTree = group === "tree";
   // Opened or closed by hand, by history id; these win over the chosen level.
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [followed, setFollowed] = useState<{ id: string; pid: number; name: string } | null>(null);
+  /** The user went to look at something else, so leave the page where it is until they come back to the followed row. */
+  const [away, setAway] = useState(false);
+  const followedRow = useRef<HTMLTableRowElement>(null);
+  const followBar = useRef<HTMLDivElement>(null);
+  /** What the next change to the rows is due to: a request to see the followed row, or to see something else. */
+  const intent = useRef<"follow" | "browse" | null>(null);
+  const scrolledAt = useRef(-Infinity);
   const filtering = state != null || query.trim() !== "";
   const { minutes, full } = history.span(prefs.range);
   const limit = prefs.procRows + extra;
@@ -221,12 +258,59 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
     return sorted;
   }, [procs, query, state, group, sort, prefs.procKernel]);
 
+  const target = followed && procs?.find((p) => procId(p) === followed.id);
+  /** Processes above the followed one. Their branches are open unless closed by hand since. */
+  const above = useMemo(() => new Set(target && procs ? ancestors(procs, target) : []), [procs, target]);
+  const follow = (p: Proc) => {
+    intent.current = "follow";
+    setFollowed({ id: procId(p), pid: p.pid, name: p.name });
+    setAway(false);
+    const branch = ancestors(procs ?? [], p);
+    setToggled(new Map([...toggled].filter(([id]) => !branch.includes(id))));
+  };
+
   // A filter opens everything, so a match is never hidden inside a closed branch.
   const isOpen = useCallback(
-    (r: Row) => filtering || (toggled.get(r.members[0]) ?? (prefs.procLevels === "all" || r.depth < Number(prefs.procLevels))),
-    [filtering, toggled, prefs.procLevels],
+    (r: Row) => filtering || (toggled.get(r.members[0]) ?? (above.has(r.members[0]) || prefs.procLevels === "all" || r.depth < Number(prefs.procLevels))),
+    [filtering, toggled, above, prefs.procLevels],
   );
   const rows = useMemo(() => (isTree ? unfolded(all, isOpen) : all), [all, isTree, isOpen]);
+  const isFollowed = (r: Row) => !summed && r.members[0] === followed?.id;
+  const place = rows.findIndex(isFollowed);
+  // Past the limit, the followed row comes last instead of bringing every row before it along.
+  const shown = place >= limit ? [...rows.slice(0, limit), rows[place]] : rows.slice(0, limit);
+
+  useLayoutEffect(() => {
+    const row = followedRow.current, why = intent.current;
+    intent.current = null;
+    if (!row) return;
+    if ((away && why !== "follow") || inView(row, followBar.current)) return;
+    if (why === "follow") reveal(row, followBar.current);
+    else if (why === "browse" || document.activeElement === search.current) setAway(true);
+    // Not under the pointer, for the same reason the order holds there, nor halfway through a scroll.
+    else if (!hovering.current && performance.now() - scrolledAt.current > 500) reveal(row, followBar.current);
+  }, [rows, limit, followed]);
+
+  // Following scrolls at once and always ends with the row in view, so only the user can scroll it out.
+  useEffect(() => {
+    if (!followed) return;
+    const scrolled = () => {
+      scrolledAt.current = performance.now();
+      if (followedRow.current) setAway(!inView(followedRow.current, followBar.current));
+    };
+    addEventListener("scroll", scrolled, { passive: true });
+    return () => removeEventListener("scroll", scrolled);
+  }, [followed]);
+
+  /** Why the followed row can't be seen, and what to do about it. */
+  const missing = ((): { text: string; label?: string; fix?: () => void } | null => {
+    if (!followed || !procs) return null;
+    if (!target) return { text: "This process has ended." };
+    if (summed) return { text: "This view has no rows for single processes.", label: "Show in list", fix: () => { set({ procGroup: "none" }); follow(target); } };
+    if (!all.some(isFollowed)) return { text: "Hidden by the filter.", label: "Clear filter", fix: () => { setQuery(""); setState(null); follow(target); } };
+    if (place < 0) return { text: "In a branch you closed.", label: "Open branch", fix: () => follow(target) };
+    return away ? { text: "Paused while it is out of view.", label: "Go to row", fix: () => follow(target) } : null;
+  })();
 
   const detail = selected == null ? null : procs?.find((p) => p.pid === selected);
   const parent = detail && procs?.find((p) => p.pid === detail.ppid);
@@ -241,10 +325,10 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
 
   return (
     <>
-      {counts && <StateFilter procs={procs} kernel={prefs.procKernel} state={state} onChange={(s) => { setState(s); setExtra(0); }} />}
+      {counts && <StateFilter procs={procs} kernel={prefs.procKernel} state={state} onChange={(s) => { intent.current = "browse"; setState(s); setExtra(0); }} />}
       <div className="toolbar">
         <label className="search">
-          <input ref={search} value={query} onChange={(e) => setQuery(e.target.value)}
+          <input ref={search} value={query} onChange={(e) => { intent.current = "browse"; setQuery(e.target.value); }}
             placeholder="Filter by name, command, folder or PID" aria-label="Filter processes" />
           {query ? <button className="icon" onClick={() => setQuery("")} aria-label="Clear filter"><X /></button> : <kbd>/</kbd>}
         </label>
@@ -285,17 +369,18 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
               </tr>
             </thead>
             <tbody onPointerEnter={() => { hovering.current = true; }} onPointerLeave={() => { hovering.current = false; }}>
-              {rows.slice(0, limit).map((r) => (
-                <tr key={r.key} className={r.pid ? "click" : ""} aria-selected={r.pid ? r.pid === selected : undefined}
+              {shown.map((r, i) => (
+                <tr key={r.key} ref={isFollowed(r) ? followedRow : undefined} className={`${r.pid ? "click" : ""} ${isFollowed(r) ? "followed" : ""} ${i >= limit ? "apart" : ""}`} aria-selected={r.pid ? r.pid === selected : undefined}
                   onClick={() => r.pid && setSelected(r.pid)}>
                   <td className="name">
                     <span style={{ paddingLeft: Math.min(r.depth, 10) * 14 }}>
                       {isTree && (r.own && !filtering ? (
                         <button className="fold" aria-expanded={isOpen(r)} aria-label={`Processes under ${r.name}, PID ${r.pid}`}
-                          onClick={(e) => { e.stopPropagation(); setToggled(new Map(toggled).set(r.members[0], !isOpen(r))); }}>
+                          onClick={(e) => { e.stopPropagation(); intent.current = "browse"; setToggled(new Map(toggled).set(r.members[0], !isOpen(r))); }}>
                           {isOpen(r) ? <ChevronDown /> : <ChevronRight />}
                         </button>
                       ) : <span className="fold" />)}
+                      {isFollowed(r) && <span className="mark" title="Following this process"><LocateFixed aria-hidden /><span className="sr-only">Following </span></span>}
                       {r.pid ? <><button onClick={() => setSelected(r.pid!)}>{r.name}</button> <span className="pid">{r.pid}</span></> : r.name}
                       {r.own && <span className="pid" title={`Processes under this one: ${r.count - 1}`}>+{r.count - 1}</span>}
                     </span>
@@ -314,7 +399,7 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
         {procs && !rows.length && <p className="empty">{nothingFound(query, state)}</p>}
         <footer>
           <span>
-            Showing {Math.min(limit, rows.length)} of {rows.length}.
+            Showing {shown.length} of {rows.length}.{place >= limit && ` The last one shown is the followed process, which is number ${place + 1}.`}
             {all.length > rows.length && ` ${all.length - rows.length} more are in closed branches.`}
             {isTree && ` Bold numbers are totals for a process and everything under it${filtering ? " that matches the filter" : ""}, leaving out what can't be read.`}
             {" "}100% CPU is {prefs.cpuScale === "machine" ? "the whole CPU" : "one full thread"}.
@@ -323,13 +408,30 @@ export function Processes({ procs, history, prefs, set, by: first = "cpu", count
             {(columns.includes("read_total") || columns.includes("write_total"))
               && ` ${TOTALS}${summed || isTree ? " Each row adds up only processes running now, so its total can fall when one exits." : ""}`}
           </span>
-          {rows.length > limit && <button className="btn" onClick={() => setExtra(extra + 100)}>Show more</button>}
+          {rows.length > limit && <button className="btn" onClick={() => { intent.current = "browse"; setExtra(extra + 100); }}>Show more</button>}
         </footer>
       </section>
+      {followed && (
+        <div className="follow-bar" ref={followBar} role="group" aria-label="Followed process">
+          <LocateFixed aria-hidden />
+          <p>
+            <b>{target ? "Following" : "Followed"} {target?.name ?? followed.name}</b> <span className="pid">{followed.pid}</span>{" "}
+            <span className="dim">
+              <span role="status">{missing?.text}</span>
+              {!missing && place >= 0 && `Row ${place + 1} of ${rows.length}`}
+            </span>
+          </p>
+          {missing?.fix && <button className="btn" onClick={missing.fix}>{missing.label}</button>}
+          <button className="btn" onClick={() => setFollowed(null)}>{target ? "Stop following" : "Dismiss"}</button>
+        </div>
+      )}
       {selected != null && (
         <aside className="drawer" aria-label="Process details">
           <header>
             <h2>{detail?.name ?? "Process ended"}</h2>
+            {detail && (followed?.id === procId(detail)
+              ? <button className="btn" onClick={() => setFollowed(null)}>Stop following</button>
+              : <button className="btn" title="Keep this process in view as the list re-sorts" onClick={() => follow(detail)}>Follow</button>)}
             <button className="icon" onClick={() => setSelected(null)} aria-label="Close details"><X /></button>
           </header>
           {detail ? (

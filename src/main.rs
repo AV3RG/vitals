@@ -1,6 +1,8 @@
+mod battery;
 mod config;
 mod gpu_use;
 mod nvidia;
+mod pcie;
 mod sample;
 
 use axum::{

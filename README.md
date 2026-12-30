@@ -55,10 +55,18 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
   NVML library (`libnvidia-ml.so.1`), which is only looked for when there is
   such a card. This has not been tested on real hardware yet. By process, only
   video memory is shown. `nouveau` is not supported.
+- The PCIe link of a GPU is the one to the machine, not one inside the card, and
+  is left out for integrated GPUs. It slows down when idle to save power. PCIe
+  traffic and the performance state (P0 is the fastest) are NVIDIA only; traffic
+  is measured for a moment every 5 seconds.
 - Reading an NVIDIA card keeps it awake. One that can power down when idle, as in
   many laptops, is therefore left unread for a minute once it has been idle for
   5 seconds, which shows as a gap in the graphs. While one NVIDIA card sleeps,
   the others aren't read either.
+- Battery time is the kernel's own figure or, without one, worked out from the
+  power over about the last minute, so it takes 10 seconds to appear. With a
+  charge limit set it is the time until that limit. Several batteries count as
+  one.
 - There is no login, and command lines are visible. It listens on localhost
   only and refuses unknown hostnames; see `vitals --help` before changing that.
 
@@ -148,3 +156,11 @@ sudo groupdel vitals-power
 ## Licence
 
 [MIT](LICENSE)
+
+Theme colours come from [Nord](https://github.com/nordtheme/nord),
+[Gruvbox](https://github.com/morhetz/gruvbox),
+[Solarized](https://github.com/altercation/solarized),
+[Everforest](https://github.com/sainnhe/everforest),
+[Catppuccin](https://github.com/catppuccin/palette) (Latte and Mocha) and
+[Rosé Pine](https://github.com/rose-pine/palette) (Dawn and Main), all under the
+MIT licence. Some are adjusted so that text stays readable.

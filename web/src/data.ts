@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ProcHistory } from "./history";
-import { type Prefs, bytes, pct, temp } from "./prefs";
+import { type Prefs, bytes, duration, pct, temp } from "./prefs";
 import { serverChanged } from "./server";
 
 export interface Point {
@@ -39,6 +39,12 @@ export interface Gpu {
   vram_used: number | null; vram_total: number | null; gtt_used: number | null; gtt_total: number | null;
   watts: number | null; watts_limit: number | null; core_mhz: number | null; mem_mhz: number | null;
   temp: number | null; temp_hotspot: number | null; temp_mem: number | null;
+  /** Current and highest PCIe generation and number of lanes. */
+  pcie: { gen: number; width: number; max_gen: number; max_width: number } | null;
+  /** Bytes a second to and from the GPU. */
+  pcie_in: number | null; pcie_out: number | null;
+  /** NVIDIA only: 0 (fastest) to 15. */
+  perf_state: number | null;
 }
 export interface Snapshot {
   host: string; kernel: string; cpu_model: string; uptime: number;
@@ -56,7 +62,13 @@ export interface Snapshot {
     block: string | null; activity: { read: number; write: number; util: number } | null; shared: string[];
   }[];
   gpus: Gpu[];
-  battery: { percent: number; status: string; watts: number | null; health: number | null } | null;
+  battery: {
+    percent: number; status: string; watts: number | null; health: number | null;
+    /** Percent where charging is set to stop. */
+    limit: number | null;
+    /** Seconds until empty, and until the limit or else full. */
+    time_left: number | null; time_to_charge: number | null;
+  } | null;
   ifaces: Iface[];
   power_profile: string | null; governor: string | null;
 }
@@ -237,6 +249,6 @@ export function diagnose(s: Snapshot, points: Point[], limits: Prefs): Finding[]
         `${bytes(m.total - m.used)} left of ${bytes(m.total)}.${hidden ? " This disk is hidden. Warnings for hidden disks can be turned off on the disk page." : ""}`);
   }
   if (s.battery?.status === "Discharging" && s.battery.percent < 20)
-    add(s.battery.percent < 8 ? "critical" : "warning", "Battery is low", `${s.battery.percent}% left.`);
+    add(s.battery.percent < 8 ? "critical" : "warning", "Battery is low", `${s.battery.percent}% left${s.battery.time_left != null ? `, enough for about ${duration(s.battery.time_left)}` : ""}.`);
   return out.sort((a, b) => Number(b.level === "critical") - Number(a.level === "critical"));
 }
