@@ -5,6 +5,6 @@ try {
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const theme = !p.theme || p.theme === "system" ? (dark ? "dark" : "light") : p.theme;
   root.dataset.theme = theme;
-  root.dataset.scheme = theme === "light" || theme === "solarized-light" ? "light" : "dark";
+  root.dataset.scheme = theme.endsWith("light") ? "light" : "dark";
   if (p.size) root.style.fontSize = p.size + "px";
 } catch {}

@@ -1,4 +1,5 @@
-/* Themes set surfaces and inks; chart colours depend only on light or dark. */
+/* Themes set surfaces and inks; chart colours depend on light or dark. A theme is
+   light if its name ends in "light", which theme.js and prefs.ts go by. */
 :root {
   color-scheme: light;
   --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
@@ -23,6 +24,19 @@
 [data-theme="gruvbox"] { --plane: #1d2021; --surface: #282828; --raised: #32302f; --hover: #3c3836; --ink: #ebdbb2; --muted: #b3a593; --line: #3c3836; --axis: #665c54; }
 [data-theme="solarized-dark"] { --plane: #00212b; --surface: #002b36; --raised: #073642; --hover: #0a3d4a; --ink: #e4e9e6; --muted: #93a1a1; --line: #103f4b; --axis: #35616c; }
 [data-theme="solarized-light"] { --plane: #eee8d5; --surface: #fdf6e3; --raised: #fffaf0; --hover: #f3ecd9; --ink: #073642; --muted: #586e75; --line: #ddd6c1; --axis: #b5b09c; }
+[data-theme="nord-light"] { --plane: #e5e9f0; --surface: #eceff4; --raised: #eceff4; --hover: #d8dee9; --ink: #2e3440; --muted: #4c566a; --line: #cdd5e2; --axis: #aab4c6; }
+[data-theme="gruvbox-light"] { --plane: #f2e5bc; --surface: #fbf1c7; --raised: #fbf1c7; --hover: #ebdbb2; --ink: #3c3836; --muted: #665c54; --line: #d5c4a1; --axis: #bdae93; }
+[data-theme="everforest-light"] { --plane: #efebd4; --surface: #fdf6e3; --raised: #fdf6e3; --hover: #f4f0d9; --ink: #3c474d; --muted: #5c6a72; --line: #d9dcc6; --axis: #bdc3af; }
+[data-theme="everforest-dark"] { --plane: #232a2e; --surface: #2d353b; --raised: #343f44; --hover: #3d484d; --ink: #d3c6aa; --muted: #adb8af; --line: #3d484d; --axis: #56635f; --accent-ink: color-mix(in oklab, var(--accent) 40%, white); }
+[data-theme="catppuccin-light"] { --plane: #e6e9ef; --surface: #eff1f5; --raised: #eff1f5; --hover: #dce0e8; --ink: #4c4f69; --muted: #5c5f77; --line: #ccd0da; --axis: #acb0be; }
+[data-theme="catppuccin-dark"] { --plane: #181825; --surface: #1e1e2e; --raised: #272738; --hover: #313244; --ink: #cdd6f4; --muted: #a6adc8; --line: #313244; --axis: #585b70; }
+[data-theme="rose-pine-light"] { --plane: #faf4ed; --surface: #fffaf3; --raised: #fffaf3; --hover: #f2e9e1; --ink: #575279; --muted: #696581; --line: #dfdad9; --axis: #cecacd; }
+[data-theme="rose-pine-dark"] { --plane: #191724; --surface: #1f1d2e; --raised: #26233a; --hover: #2a273f; --ink: #e0def4; --muted: #938fad; --line: #322f47; --axis: #524f67; }
+/* Tinted light surfaces need darker lines and links. The first light themes keep their look. */
+[data-theme$="-light"]:not([data-theme="solarized-light"]) {
+  --series-2: #d4550f; --series-3: #008a6e;
+  --accent-ink: color-mix(in oklab, var(--accent) 85%, black);
+}
 [data-accent="violet"] { --accent: #6a4ce2; }
 [data-accent="green"] { --accent: #007a3d; }
 [data-accent="orange"] { --accent: #b84a0e; }
@@ -374,4 +388,5 @@ output { min-width: 3.6em; text-align: right; font-variant-numeric: tabular-nums
   .control .segmented button { flex: 1 1 auto; padding: 0 4px; }
   .control input[type="range"] { flex: 1; min-width: 0; }
   .themes { grid-template-columns: 1fr 1fr; }
+  .arts { height: 52px; }
 }

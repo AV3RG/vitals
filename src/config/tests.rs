@@ -108,6 +108,19 @@ fn default_keys_are_real_preferences() {
 }
 
 #[test]
+fn themes_are_the_same_everywhere() {
+    let css = include_str!("../../web/src/styles.css");
+    let picker = include_str!("../../web/src/Settings.tsx");
+    let (_, kind) = PREFS.iter().find(|(k, _)| *k == "theme").unwrap();
+    let Text(names) = kind else { panic!("theme isn't text") };
+    for name in names.iter().filter(|n| **n != "system") {
+        assert!(css.contains(&format!("[data-theme=\"{name}\"] {{ --plane")), "{name} has no colours");
+        assert!(picker.contains(&format!("[\"{name}\", ")), "{name} is not in Settings");
+    }
+    assert_eq!(css.matches("\"] { --plane").count(), names.len() - 1);
+}
+
+#[test]
 fn flags_override_the_file_and_stay_out_of_it() {
     let dir = Dir::new("flags");
     let text = "listen = \"127.0.0.1:1\"\nallow_hosts = [\"a.lan\"]\nhistory_minutes = 30\n";
