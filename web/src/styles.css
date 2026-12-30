@@ -259,12 +259,27 @@ th button { display: inline-flex; align-items: center; gap: 3px; }
 th button:hover, th[aria-sort] button { color: var(--ink); }
 th svg.lucide { width: 12px; height: 12px; }
 tr.click { cursor: pointer; }
+.table-panel tr.followed { background: color-mix(in oklab, var(--accent-ink) 14%, transparent); }
+.followed td:first-child { box-shadow: inset 3px 0 var(--accent-ink); }
+.apart td { border-top: 2px dashed var(--axis); }
+.mark { position: relative; margin-right: 5px; color: var(--accent-ink); }
+.mark svg { vertical-align: -2px; }
+/* Fixed, as the table may be far down the page. */
+.follow-bar { position: fixed; z-index: 4; left: 16px; bottom: 12px; max-width: min(640px, calc(100vw - 32px)); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; background: var(--raised); border: 1px solid var(--accent-ink); border-radius: 4px; box-shadow: var(--pop); }
+.follow-bar > svg { color: var(--accent-ink); }
+.follow-bar p { flex: 1; overflow-wrap: anywhere; }
+.follow-bar b { font-weight: 500; }
+.follow-bar .dim { display: block; min-width: 13em; font-variant-numeric: tabular-nums; }
+main:has(.follow-bar) { padding-bottom: 120px; }
+/* The browser would scroll along with whichever row it picked, and so away from the followed one. */
+html:has(.follow-bar) { overflow-anchor: none; }
 .pid { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 4px; }
 .table-panel footer { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 8px var(--pad); border-top: 1px solid var(--line); color: var(--muted); }
 
 .drawer { position: fixed; inset: 0 0 0 auto; z-index: 10; width: min(400px, 100vw); padding: 16px; overflow-y: auto; background: var(--raised); border-left: 1px solid var(--line); box-shadow: var(--pop); }
-.drawer header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.drawer header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .drawer h2 { overflow-wrap: anywhere; }
+.drawer > header h2 { flex: 1; }
 .drawer dl > div { display: flex; justify-content: space-between; gap: 16px; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .drawer .link { text-align: right; overflow-wrap: anywhere; color: var(--accent-ink); }
 .drawer .link:hover { text-decoration: underline; }
