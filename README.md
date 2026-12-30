@@ -55,6 +55,10 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
   many laptops, is therefore left unread for a minute once it has been idle for
   5 seconds, which shows as a gap in the graphs. While one NVIDIA card sleeps,
   the others aren't read either.
+- Battery time is the kernel's own figure or, without one, worked out from the
+  power over about the last minute, so it takes 10 seconds to appear. With a
+  charge limit set it is the time until that limit. Several batteries count as
+  one.
 - There is no login, and command lines are visible. It listens on localhost
   only and refuses unknown hostnames; see `vitals --help` before changing that.
 

@@ -1,3 +1,4 @@
+mod battery;
 mod config;
 mod gpu_use;
 mod nvidia;

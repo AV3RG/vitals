@@ -1,4 +1,5 @@
 //! Reads system state from /proc and /sys. Nothing here writes or signals.
+use crate::battery::{self, Battery};
 use crate::gpu_use::{self, GpuUse};
 use crate::nvidia::{self, Card, Nvidia, State, States};
 use serde::Serialize;
@@ -155,13 +156,6 @@ pub struct Gpu {
     pub temp: Option<f64>,
     pub temp_hotspot: Option<f64>,
     pub temp_mem: Option<f64>,
-}
-#[derive(Clone, Serialize)]
-pub struct Battery {
-    pub percent: f64,
-    pub status: String,
-    pub watts: Option<f64>,
-    pub health: Option<f64>,
 }
 /// Everything about an interface that changes rarely.
 #[derive(Clone, Serialize, Default)]
@@ -577,6 +571,7 @@ pub struct Sampler {
     gpu_names: HashMap<String, String>,
     nvidia: Nvidia,
     nvidia_use: HashMap<u32, Vec<GpuUse>>,
+    battery: battery::Estimate,
 }
 
 impl Sampler {
@@ -618,6 +613,7 @@ impl Sampler {
             gpu_names: HashMap::new(),
             nvidia: Nvidia::default(),
             nvidia_use: HashMap::new(),
+            battery: Default::default(),
         }
     }
 
@@ -719,7 +715,7 @@ impl Sampler {
             fans,
             mounts: self.mounts(),
             gpus,
-            battery: battery(),
+            battery: self.battery.battery(Path::new("/sys/class/power_supply"), new.at),
             ifaces,
             power_profile: read("/sys/firmware/acpi/platform_profile"),
             governor: read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
@@ -1089,20 +1085,6 @@ fn gpus(
             }
         })
         .collect()
-}
-
-fn battery() -> Option<Battery> {
-    let b = dirs("/sys/class/power_supply")
-        .into_iter()
-        .find(|p| base(p).starts_with("BAT"))?;
-    let full = num::<f64>(b.join("energy_full"));
-    let design = num::<f64>(b.join("energy_full_design")).filter(|d| *d > 0.0);
-    Some(Battery {
-        percent: num(b.join("capacity"))?,
-        status: read(b.join("status")).unwrap_or_default(),
-        watts: num::<f64>(b.join("power_now")).map(|v| v / 1e6),
-        health: full.zip(design).map(|(f, d)| f / d * 100.0),
-    })
 }
 
 #[cfg(test)]
