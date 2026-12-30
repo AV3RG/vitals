@@ -204,6 +204,10 @@ td:first-child, th:first-child { padding-left: 0; }
 td:last-child, th:last-child { padding-right: 0; }
 th { color: var(--muted); font-weight: 400; }
 th.n, td.n { text-align: right; }
+/* Room for the longest reading, such as "1000 MB/s", so that columns stay put as values change. */
+th.n { --w: calc(5.8em + 20px); width: var(--w); min-width: var(--w); }
+th.n.short { --w: calc(3.5em + 20px); }
+.scroll th.n { white-space: normal; }
 tbody tr:last-child td { border-bottom: 0; }
 .table-panel { padding: 0; }
 .table-panel > header { padding: var(--pad) var(--pad) 0; }
@@ -214,9 +218,11 @@ tbody tr:last-child td { border-bottom: 0; }
 .table-panel tbody tr:hover, tr[aria-selected="true"] { background: var(--hover); }
 table.procs { table-layout: fixed; }
 table.ifaces { white-space: nowrap; }
+.table-panel table.apps { min-width: 560px; }
+.apps td:first-child { overflow-wrap: anywhere; }
 .ifaces td { vertical-align: top; font-variant-numeric: tabular-nums; }
 .mounts .meter { min-width: 190px; }
-.mounts th.n { width: 96px; }
+.mounts th.space { width: 40%; }
 .mounts th:first-child { min-width: 180px; }
 .table-panel > header:has(.check) { flex-wrap: wrap; }
 .check { display: flex; align-items: center; gap: 8px; }
