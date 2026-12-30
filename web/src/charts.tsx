@@ -131,7 +131,7 @@ export const TimeChart = memo(function TimeChart<P extends Timed>(props: ChartPr
         {table ? (
           <div className="scroll" tabIndex={0}>
             <table>
-              <thead><tr><th>Time</th>{series.map((s) => <th key={s.label} className="n">{s.label}</th>)}</tr></thead>
+              <thead><tr><th>Time</th>{series.map((s) => <th key={s.label} className={props.max === 100 ? "n short" : "n"}>{s.label}</th>)}</tr></thead>
               <tbody>
                 {thin(visible, minutes, 60).reverse().map((p) => (
                   <tr key={p.t}>

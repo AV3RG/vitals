@@ -114,8 +114,8 @@ function TopApps({ title, procs, by }: { title: string; procs: Proc[] | null; by
     <section className="panel table-panel">
       <header><h2>{title}</h2><Link to="processes">All processes</Link></header>
       <div className="table-wrap">
-        <table>
-          <thead><tr><th>Name</th><th className="n">Count</th><th className="n">CPU</th><th className="n">Memory</th><th className="n">Swap</th><th className="n">Disk</th></tr></thead>
+        <table className="apps">
+          <thead><tr><th>Name</th><th className="n short">Count</th><th className="n short">CPU</th><th className="n">Memory</th><th className="n">Swap</th><th className="n">Disk</th></tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.name}>
@@ -173,7 +173,7 @@ function Mounts({ snap, prefs, set }: { snap: Snapshot; prefs: Prefs; set: SetPr
       {snap.mounts.length > 0 && !shown.length && <p className="empty">All disks are hidden. Use Choose disks to show them again.</p>}
       {shown.length > 0 && <div className="table-wrap">
         <table className="mounts">
-          <thead><tr><th>Mounted at</th><th>Device</th><th>Space</th><th className="n">Read</th><th className="n">Write</th><th className="n">Busy</th></tr></thead>
+          <thead><tr><th>Mounted at</th><th>Device</th><th className="space">Space</th><th className="n">Read</th><th className="n">Write</th><th className="n">Busy</th></tr></thead>
           <tbody>
             {shown.map((m) => (
               <tr key={m.device}>
