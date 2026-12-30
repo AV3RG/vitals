@@ -1,4 +1,5 @@
 //! Reads system state from /proc and /sys. Nothing here writes or signals.
+use crate::core_temp::CoreTemps;
 use crate::gpu_use::{self, GpuUse};
 use crate::nvidia::{self, Card, Nvidia, State, States};
 use serde::Serialize;
@@ -207,6 +208,9 @@ pub struct Snapshot {
     pub load: [f64; 3],
     pub cores: Vec<f64>,
     pub core_mhz: Vec<f64>,
+    /// Id in `temps` of the sensor of each thread's core. Left out if there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub core_sensors: Vec<Option<String>>,
     pub max_mhz: f64,
     pub mem_total: u64,
     pub mem_available: u64,
@@ -306,6 +310,13 @@ fn parse_cpu(s: &str) -> Vec<[u64; 8]> {
             }
             a
         })
+        .collect()
+}
+/// Numbers of the CPUs that `parse_cpu` lists after the total. Offline ones are missing.
+fn parse_cpu_ids(s: &str) -> Vec<usize> {
+    s.lines()
+        .map_while(|l| l.strip_prefix("cpu"))
+        .filter_map(|l| l.split(' ').next()?.parse().ok())
         .collect()
 }
 /// Percentages of (busy, user, system, iowait) between two readings.
@@ -438,6 +449,7 @@ fn activity(a: &BlockCount, b: &BlockCount, secs: f64) -> Option<Activity> {
 #[derive(Default)]
 struct Counters {
     cpu: Vec<[u64; 8]>,
+    cpu_ids: Vec<usize>,
     swap_in: u64,
     swap_out: u64,
     /// read bytes, write bytes, operations, time in ops (ms), busy time (ms)
@@ -445,8 +457,10 @@ struct Counters {
     net: HashMap<String, NetCount>,
 }
 fn counters(page: u64) -> Counters {
+    let stat = read("/proc/stat").unwrap_or_default();
     let mut c = Counters {
-        cpu: parse_cpu(&read("/proc/stat").unwrap_or_default()),
+        cpu: parse_cpu(&stat),
+        cpu_ids: parse_cpu_ids(&stat),
         ..Default::default()
     };
     for l in read("/proc/vmstat").unwrap_or_default().lines() {
@@ -574,6 +588,7 @@ pub struct Sampler {
     kernel: String,
     cpu_model: String,
     max_mhz: f64,
+    core_temps: CoreTemps,
     gpu_names: HashMap<String, String>,
     nvidia: Nvidia,
     nvidia_use: HashMap<u32, Vec<GpuUse>>,
@@ -615,6 +630,7 @@ impl Sampler {
             max_mhz: num::<f64>("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
                 .unwrap_or(0.0)
                 / 1000.0,
+            core_temps: CoreTemps::default(),
             gpu_names: HashMap::new(),
             nvidia: Nvidia::default(),
             nvidia_use: HashMap::new(),
@@ -679,7 +695,8 @@ impl Sampler {
         let drm = Path::new("/sys/class/drm");
         let gpus = gpus(drm, &temps, &mut self.gpu_names, &cards, &nvidia);
         temps.extend(gpus.iter().filter_map(nvidia_sensor));
-        let ncpu = new.counters.cpu.len().saturating_sub(1);
+        let cpus = &new.counters.cpu_ids;
+        let core_sensors = self.core_temps.sensors(Path::new("/sys"), cpus, &temps);
 
         let mut point = Point {
             load1: load[0],
@@ -702,7 +719,8 @@ impl Sampler {
                 .and_then(|s| s.split(' ').next()?.parse().ok())
                 .unwrap_or(0.0),
             load,
-            core_mhz: (0..ncpu)
+            core_mhz: cpus
+                .iter()
                 .map(|i| {
                     num::<f64>(format!(
                         "/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq"
@@ -711,6 +729,7 @@ impl Sampler {
                         / 1000.0
                 })
                 .collect(),
+            core_sensors,
             max_mhz: self.max_mhz,
             psi_cpu,
             psi_mem,
@@ -1125,6 +1144,12 @@ mod tests {
             cpu_pct(&[0; 8], &[30, 10, 10, 30, 20, 0, 0, 0]);
         assert_eq!((busy, user, system, iowait), (50.0, 40.0, 10.0, 20.0));
         assert_eq!(cpu_pct(&[5; 8], &[5; 8]).0, 0.0);
+    }
+    #[test]
+    fn offline_cpus_leave_a_gap_in_the_numbers() {
+        let s = "cpu  9 0 0 9\ncpu0 1 0 0 1\ncpu2 2 0 0 2\ncpu11 3 0 0 3\nintr 5\ncpu9 no";
+        assert_eq!(parse_cpu_ids(s), [0, 2, 11]);
+        assert_eq!(parse_cpu(s).len(), 4);
     }
     /// Everything happens in the last quarter of a second.
     #[test]

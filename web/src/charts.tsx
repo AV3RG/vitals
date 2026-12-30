@@ -236,7 +236,7 @@ export const Sparkline = memo(function Sparkline({ read, minutes, floor, label }
   );
 });
 
-export interface Small { key: string; name: string; note?: string; get: (p: Point) => number | undefined }
+export interface Small { key: string; name: string; note?: string; /** Kept whole where `note` has no room. */ extra?: string; get: (p: Point) => number | undefined }
 
 /** One small graph per item, sharing a scale, a time axis and a crosshair. */
 export function SmallCharts({ title, points, minutes, items, format, min = 0, max = 100, range = false }: {
@@ -267,7 +267,7 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
         <span className="dim">{hover ? clock(hover.t) : `Last ${minutes} min, scale ${format(min)} to ${format(max)}`}</span>
       </header>
       <ol className={`small ${items.length > 9 ? "four" : "three"}`}>
-        {items.map(({ key, name, note, get }) => {
+        {items.map(({ key, name, note, extra, get }) => {
           const d = linePath(plotted, get, x, y, gap);
           const whole = plotted.length > 1 && get(plotted[0]) != null && get(plotted[plotted.length - 1]) != null && !d.slice(1).includes("M");
           const now = hover ? get(hover) : steady(visible, get);
@@ -276,6 +276,7 @@ export function SmallCharts({ title, points, minutes, items, format, min = 0, ma
             <li key={key}>
               <div>
                 <span>{name}</span>
+                {extra && !hover && <span className="extra">{extra}</span>}
                 {note && !hover && <span className="dim">{note}</span>}
                 <b>{hover ? show(now) : <Live value={now} format={format} />}</b>
               </div>

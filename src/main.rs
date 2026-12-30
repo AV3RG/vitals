@@ -1,4 +1,5 @@
 mod config;
+mod core_temp;
 mod gpu_use;
 mod nvidia;
 mod sample;

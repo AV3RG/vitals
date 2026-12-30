@@ -41,6 +41,8 @@ export interface Gpu {
 export interface Snapshot {
   host: string; kernel: string; cpu_model: string; uptime: number;
   load: number[]; cores: number[]; core_mhz: number[]; max_mhz: number;
+  /** Sensor of each thread's core, as an id in `temps`. Missing when the processor has none per core. */
+  core_sensors?: (string | null)[];
   mem_total: number; mem_available: number; mem_cached: number; swap_total: number;
   /** Adds up to exactly mem_total. */
   memory: { used: number; reclaimable: number; free: number };
