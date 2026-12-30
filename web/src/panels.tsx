@@ -196,6 +196,19 @@ function Mounts({ snap, prefs, set }: { snap: Snapshot; prefs: Prefs; set: SetPr
   );
 }
 
+function BatteryRows({ battery: b }: { battery: NonNullable<Snapshot["battery"]> }) {
+  const [using, charging] = [b.status === "Discharging", b.status === "Charging"];
+  // Charging pauses a little below the limit, and what the status says then differs by laptop.
+  const held = !using && !charging && b.limit != null && b.percent >= b.limit - 5 && b.percent <= b.limit + 1;
+  const time = b.time_left ?? b.time_to_charge;
+  return <>
+    <tr><td>Battery</td><td className="n">{b.percent}% <span className="dim">{held ? `held at its ${b.limit}% limit` : b.status.toLowerCase()}</span></td></tr>
+    {time != null && <tr><td>Battery time</td><td className="n">{duration(time)} <span className="dim">{using ? "left" : b.limit != null ? `until its ${b.limit}% limit` : "until full"}</span></td></tr>}
+    {b.watts != null && <tr><td>Battery power</td><td className="n">{watts(b.watts)} <span className="dim">{using ? "being used" : charging && "going in"}</span></td></tr>}
+    {b.health != null && <tr><td>Battery health</td><td className="n">{pct(b.health)} <span className="dim">of original capacity</span></td></tr>}
+  </>;
+}
+
 function GraphicsAndBattery({ snap }: { snap: Snapshot }) {
   return (
     <section className="panel">
@@ -211,10 +224,7 @@ function GraphicsAndBattery({ snap }: { snap: Snapshot }) {
               </>}</td>
             </tr>
           ))}
-          {snap.battery && <>
-            <tr><td>Battery</td><td className="n">{snap.battery.percent}% <span className="dim">{snap.battery.status.toLowerCase()}</span></td></tr>
-            {snap.battery.health != null && <tr><td>Battery health</td><td className="n">{pct(snap.battery.health)} <span className="dim">of original capacity</span></td></tr>}
-          </>}
+          {snap.battery && <BatteryRows battery={snap.battery} />}
         </tbody>
       </table>
     </section>
