@@ -324,9 +324,14 @@ const Fans = ({ snap, ...c }: ChartView) =>
 const GpuLoad = ({ snap, ...c }: ChartView) =>
   <TimeChart {...c} title="GPU" series={useGpuSeries(snap)} format={pct} max={100} hint="How busy each GPU is" />;
 const Threads = ({ snap, points, minutes }: ChartView) => (
-  <SmallCharts points={points} minutes={minutes} title="Usage by thread" format={pct} items={snap.core_mhz.map((mhz, i) => ({
-    key: String(i), name: `Thread ${i}`, note: mhz > 0 ? `${(mhz / 1000).toFixed(1)} GHz` : undefined, get: (p) => p.threads[i],
-  }))} />
+  <SmallCharts points={points} minutes={minutes} title="Usage by thread" format={pct} items={snap.core_mhz.map((mhz, i) => {
+    const sensor = snap.core_sensors?.[i];
+    const degrees = sensor ? steady(points, (p) => p.temps[sensor]) : null;
+    return {
+      key: String(i), name: `Thread ${i}`, note: mhz > 0 ? `${(mhz / 1000).toFixed(1)} GHz` : undefined,
+      extra: degrees == null ? undefined : temp(degrees), get: (p) => p.threads[i],
+    };
+  })} />
 );
 const SensorCharts = ({ snap, points, minutes }: ChartView) => (
   <SmallCharts points={points} minutes={minutes} title="Temperature by sensor" format={temp} min={20} range items={nameSensors(snap.temps).map((s) => ({

@@ -44,6 +44,10 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
   someone has the page open, but how many there are is recorded all the time.
   Per-process graphs are collected in the browser, so they start when the page
   opens.
+- `/cpu` shows the temperature of each thread's core on Intel processors, whose
+  `coretemp` driver reports it. AMD's gives one for the whole chip, and on some
+  models one per core die without saying which cores are on it, so those are only
+  on `/temperature`. This has not been tested on real Intel hardware yet.
 - GPU load, memory, power and clocks come from the `amdgpu` driver, as does GPU
   use by process. A sleeping GPU is left alone and shown as asleep. Other users'
   processes need root to read.
