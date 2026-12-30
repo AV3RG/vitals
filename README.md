@@ -98,3 +98,11 @@ theme = "dark"          # names and values as in an exported settings file
 ## Licence
 
 [MIT](LICENSE)
+
+Theme colours come from [Nord](https://github.com/nordtheme/nord),
+[Gruvbox](https://github.com/morhetz/gruvbox),
+[Solarized](https://github.com/altercation/solarized),
+[Everforest](https://github.com/sainnhe/everforest),
+[Catppuccin](https://github.com/catppuccin/palette) (Latte and Mocha) and
+[Rosé Pine](https://github.com/rose-pine/palette) (Dawn and Main), all under the
+MIT licence. Some are adjusted so that text stays readable.

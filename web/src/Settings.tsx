@@ -3,12 +3,18 @@ import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "re
 import { Live, steady } from "./Live";
 import { type Series, TimeChart } from "./charts";
 import type { Point, Snapshot } from "./data";
-import { COLUMN_NAMES, type Column, LEVELS, type Prefs, SMOOTHING, type SetPrefs, bytes, clean, clock, defaultPrefs, netRate, pct, ranges, temp } from "./prefs";
+import { COLUMN_NAMES, type Column, LEVELS, type Prefs, SMOOTHING, type SetPrefs, bytes, clean, clock, defaultPrefs, netRate, pct, ranges, schemeOf, temp } from "./prefs";
 import { type Change, type Server, saveServer } from "./server";
 
 const THEMES: [string, string][] = [
-  ["system", "Match system"], ["light", "Light"], ["dark", "Dark"], ["black", "Black"], ["nord", "Nord"],
-  ["gruvbox", "Gruvbox"], ["solarized-light", "Solarized light"], ["solarized-dark", "Solarized dark"],
+  ["system", "Match system"], ["light", "Light"], ["dark", "Dark"], ["black", "Black"],
+  // In pairs, which the grid keeps side by side.
+  ["nord-light", "Nord light"], ["nord", "Nord dark"],
+  ["gruvbox-light", "Gruvbox light"], ["gruvbox", "Gruvbox dark"],
+  ["solarized-light", "Solarized light"], ["solarized-dark", "Solarized dark"],
+  ["everforest-light", "Everforest light"], ["everforest-dark", "Everforest dark"],
+  ["catppuccin-light", "Catppuccin light"], ["catppuccin-dark", "Catppuccin dark"],
+  ["rose-pine-light", "Rosé Pine light"], ["rose-pine-dark", "Rosé Pine dark"],
 ];
 const ACCENTS = ["blue", "violet", "green", "orange", "pink", "grey"];
 const COLUMNS = Object.entries(COLUMN_NAMES) as [Column, string][];
@@ -52,7 +58,7 @@ function Row({ item, prefs, set }: { item: Item; prefs: Prefs; set: SetPrefs }) 
 /** A small page drawn in a theme's own colours. */
 function ThemeArt({ theme }: { theme: string }) {
   return (
-    <span className="art" data-theme={theme} data-scheme={theme.endsWith("light") ? "light" : "dark"}>
+    <span className="art" data-theme={theme} data-scheme={schemeOf(theme)}>
       <span><i /><i /><svg viewBox="0 0 60 16" preserveAspectRatio="none"><path className="line" d="M0 13L10 9L18 11L28 4L38 8L48 3L60 6" /></svg></span>
     </span>
   );
@@ -185,7 +191,7 @@ export function Settings({ prefs, set: apply, server, points, snap }: {
       id: "appearance", title: "Appearance",
       items: [
         {
-          label: "Theme", keys: ["theme"], wide: true, words: THEMES.map(([, l]) => l),
+          label: "Theme", keys: ["theme"], wide: true, words: THEMES.flat(),
           control: (
             <div className="themes" role="group" aria-label="Theme">
               {THEMES.map(([v, l]) => (
