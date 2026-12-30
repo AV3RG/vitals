@@ -115,6 +115,8 @@ const DISK: Series<ProcPoint>[] = [
   { label: "Read", slot: 1, get: (p) => p.read },
   { label: "Write", slot: 2, get: (p) => p.write },
 ];
+const GPU: Series<ProcPoint>[] = [{ label: "GPU", slot: 1, get: (p) => p.gpu }];
+const VRAM: Series<ProcPoint>[] = [{ label: "Video memory", slot: 1, get: (p) => p.vram }];
 /** Follows how Linux keeps these counters: see /proc/PID/io in proc.rst, and wait_task_zombie(). */
 const TOTALS = "Total read and written count disk use since the process started, plus child processes that ended and were cleared by it. "
   + "Written can include data deleted before it reached the disk.";
@@ -122,6 +124,8 @@ const NOTE = "Graphs start when this page opens.";
 function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; minutes: number }) {
   const points = useMemo(() => history.of(procId(proc), minutes), [proc, history, minutes]);
   const chart = { points, minutes, exact: true, gap: SCAN_GAP_MS, subject: procId(proc) }; // so they agree with the figures above
+  // Readings can stop while a GPU sleeps, so this goes by the past and not just by now.
+  const load = points.some((p) => p.gpu != null), vram = points.some((p) => p.vram != null);
   return (
     <>
       <p className="dim graph-note">{NOTE}</p>
@@ -130,6 +134,9 @@ function Graphs({ proc, history, minutes }: { proc: Proc; history: ProcHistory; 
       {proc.read == null && proc.write == null
         ? <section className="panel"><header><h2>Disk</h2></header><p className="dim">Not readable for this process.</p></section>
         : <TimeChart {...chart} title="Disk" series={DISK} format={rate} floor={1e5} />}
+      {load && <TimeChart {...chart} title="GPU" series={GPU} format={pct} floor={100} />}
+      {vram && <TimeChart {...chart} title="Video memory" series={VRAM} format={bytes} unit={memBase()} floor={memBase() ** 2} />}
+      {!load && !vram && !proc.gpus && <section className="panel"><header><h2>GPU</h2></header><p className="dim">Not readable for this process.</p></section>}
     </>
   );
 }
