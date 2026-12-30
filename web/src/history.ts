@@ -6,11 +6,17 @@ const KEEP_MS = PROC_MINUTES * 60_000;
 /** A process sample arrives every 2 s or slower, so this is a little over 15 minutes. */
 const SLOTS = 480;
 
-export interface ProcPoint { t: number; cpu: number | null; rss: number | null; read: number | null; write: number | null }
+export interface ProcPoint {
+  t: number; cpu: number | null; rss: number | null; read: number | null; write: number | null;
+  gpu: number | null; vram: number | null;
+}
 export interface CpuPoint { t: number; cpu: number | null }
 
 const known = (v: number) => (Number.isNaN(v) ? null : v);
 const empty = () => new Float32Array(SLOTS).fill(NaN);
+/** Over all its GPUs, like the figures in the list, but NaN when none gives a reading. */
+const gpuReading = (p: Proc, k: "busy" | "vram") =>
+  p.gpus?.reduce<number | null>((sum, g) => (g[k] == null ? sum : (sum ?? 0) + g[k]), null) ?? NaN;
 const home = (p: string) => p.replace(/^\/home\/[^/]+/, "~");
 /** PIDs are reused; the start time tells two processes with the same one apart. */
 export const procId = (p: Proc) => `${p.pid}:${p.start}`;
@@ -34,6 +40,8 @@ interface Track {
   cpu: Float32Array; rss: Float32Array; read: Float32Array; write: Float32Array;
   /** CPU including descendants. Recorded, or the past would shrink whenever a child exits. */
   branch: Float32Array; size: number;
+  /** Only made once it uses a GPU, as most processes never do. */
+  gpu?: { busy: Float32Array; vram: Float32Array };
 }
 interface Total { cpu: Float32Array; count: number; seen: number }
 
@@ -66,6 +74,11 @@ export class ProcHistory {
       track.read[slot] = p.read ?? NaN;
       track.write[slot] = p.write ?? NaN;
       track.branch[slot] = track.size = 0;
+      if (p.gpus?.length) track.gpu ??= { busy: empty(), vram: empty() };
+      if (track.gpu) {
+        track.gpu.busy[slot] = gpuReading(p, "busy");
+        track.gpu.vram[slot] = gpuReading(p, "vram");
+      }
       running.set(id, track);
     }
     this.procs = running;
@@ -117,6 +130,7 @@ export class ProcHistory {
     const track = this.procs.get(id);
     return track ? this.collect(minutes, (t, i) => ({
       t, cpu: known(track.cpu[i]), rss: known(track.rss[i]), read: known(track.read[i]), write: known(track.write[i]),
+      gpu: known(track.gpu?.busy[i] ?? NaN), vram: known(track.gpu?.vram[i] ?? NaN),
     })).filter((p) => p.cpu != null) : [];
   }
 
