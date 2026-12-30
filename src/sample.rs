@@ -1,6 +1,7 @@
 //! Reads system state from /proc and /sys. Nothing here writes or signals.
 use crate::gpu_use::{self, GpuUse};
 use crate::nvidia::{self, Card, Nvidia, State, States};
+use crate::pcie::{Link, Links};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -155,6 +156,12 @@ pub struct Gpu {
     pub temp: Option<f64>,
     pub temp_hotspot: Option<f64>,
     pub temp_mem: Option<f64>,
+    pub pcie: Option<Link>,
+    /// Bytes a second to and from the GPU, measured for a moment every few seconds.
+    pub pcie_in: Option<u64>,
+    pub pcie_out: Option<u64>,
+    /// NVIDIA's P0 (fastest) to P15. amdgpu only has a setting, not a state.
+    pub perf_state: Option<u8>,
 }
 #[derive(Clone, Serialize)]
 pub struct Battery {
@@ -575,6 +582,7 @@ pub struct Sampler {
     cpu_model: String,
     max_mhz: f64,
     gpu_names: HashMap<String, String>,
+    links: Links,
     nvidia: Nvidia,
     nvidia_use: HashMap<u32, Vec<GpuUse>>,
 }
@@ -616,6 +624,7 @@ impl Sampler {
                 .unwrap_or(0.0)
                 / 1000.0,
             gpu_names: HashMap::new(),
+            links: Links::default(),
             nvidia: Nvidia::default(),
             nvidia_use: HashMap::new(),
         }
@@ -677,7 +686,10 @@ impl Sampler {
         let nvidia = self.nvidia.poll(&cards, self.procs_primed());
         self.nvidia_use = nvidia::by_process(&nvidia);
         let drm = Path::new("/sys/class/drm");
-        let gpus = gpus(drm, &temps, &mut self.gpu_names, &cards, &nvidia);
+        let mut gpus = gpus(drm, &temps, &mut self.gpu_names, &cards, &nvidia);
+        for g in gpus.iter_mut().filter(|g| g.supported && !g.nvidia && !g.asleep) {
+            g.pcie = self.links.read(&Path::new("/sys/bus/pci/devices").join(&g.id));
+        }
         temps.extend(gpus.iter().filter_map(nvidia_sensor));
         let ncpu = new.counters.cpu.len().saturating_sub(1);
 
@@ -1056,6 +1068,10 @@ fn gpus(
                     core_mhz: r.core_mhz,
                     mem_mhz: r.mem_mhz,
                     temp: r.temp,
+                    pcie: r.pcie,
+                    pcie_in: r.pcie_in,
+                    pcie_out: r.pcie_out,
+                    perf_state: r.perf_state,
                     ..gpu
                 };
             }
@@ -1411,6 +1427,7 @@ bad: 1 2",
             State::Read(nvidia::Reading {
                 name: Some("Card".into()),
                 vram_used: Some(5),
+                perf_state: Some(8),
                 temp,
                 procs: [(7, Some(3))].into(),
                 ..Default::default()
@@ -1437,6 +1454,7 @@ bad: 1 2",
         assert_eq!((found[0].vram_used, found[0].busy, found[0].temp_mem), (Some(5), None, None));
         assert!(found[1].asleep && !found[1].resting && found[1].vram_used.is_none());
         assert!(found[3].resting && found[3].vram_used.is_none());
+        assert_eq!([0, 1, 3].map(|i| found[i].perf_state), [Some(8), None, None]);
         assert!(!found[4].nvidia);
         let sensors: Vec<_> = found.iter().filter_map(nvidia_sensor).collect();
         assert_eq!(sensors.len(), 1);

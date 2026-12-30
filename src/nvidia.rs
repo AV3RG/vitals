@@ -11,9 +11,12 @@
 //!   mode once no program has it open, so reading every second keeps it awake.
 //!   A card that may sleep is let go of soon after it goes idle.
 use crate::gpu_use::GpuUse;
+use crate::pcie::Link;
 use crate::sample::{asleep, base, dirs, read};
 use nvml_wrapper::Nvml;
-use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
+use nvml_wrapper::enum_wrappers::device::{
+    Clock, PcieUtilCounter, PerformanceState, TemperatureSensor,
+};
 use nvml_wrapper::enums::device::UsedGpuMemory;
 use nvml_wrapper::error::NvmlError;
 use std::collections::{BTreeMap, HashMap};
@@ -31,6 +34,9 @@ const REST: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(60);
 /// An answer older than this means the thread is stuck.
 const STUCK: Duration = Duration::from_secs(10);
+/// NVML measures PCIe traffic for 20 ms in each direction, and the call takes as
+/// long, so that is done less often than the rest.
+const TRAFFIC: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
@@ -60,10 +66,17 @@ pub struct Reading {
     pub core_mhz: Option<f64>,
     pub mem_mhz: Option<f64>,
     pub temp: Option<f64>,
+    pub pcie: Option<Link>,
+    /// Bytes a second to and from the card.
+    pub pcie_in: Option<u64>,
+    pub pcie_out: Option<u64>,
+    /// 0 is the fastest, 15 the slowest.
+    pub perf_state: Option<u8>,
     /// Video memory by PID.
     pub procs: BTreeMap<u32, Option<u64>>,
 }
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)] // there is one for each card
 pub enum State {
     Read(Reading),
     /// Awake, but not read so that a card can sleep.
@@ -94,20 +107,33 @@ trait Api {
     fn read(&mut self, id: &str, procs: bool) -> Option<Reading>;
 }
 
+/// To and from the card.
+type Traffic = (Option<u64>, Option<u64>);
 #[derive(Default)]
-struct Library(Option<Nvml>);
+struct Library {
+    nvml: Option<Nvml>,
+    /// By card, with when it was measured.
+    traffic: HashMap<String, (Instant, Traffic)>,
+}
 impl Api for Library {
     fn open(&mut self) -> Result<(), String> {
-        self.0 = Some(Nvml::init().map_err(|e| e.to_string())?);
+        self.nvml = Some(Nvml::init().map_err(|e| e.to_string())?);
         Ok(())
     }
     fn close(&mut self) {
-        self.0 = None;
+        self.nvml = None;
+        self.traffic.clear();
     }
     fn read(&mut self, id: &str, procs: bool) -> Option<Reading> {
-        let gpu = self.0.as_ref()?.device_by_pci_bus_id(id).ok()?;
+        let gpu = self.nvml.as_ref()?.device_by_pci_bus_id(id).ok()?;
         let lost = &mut false;
         let milli = |v: u32| v as f64 / 1000.0;
+        let pcie = Link::new(
+            known(gpu.current_pcie_link_gen(), lost),
+            known(gpu.current_pcie_link_width(), lost),
+            known(gpu.max_pcie_link_gen(), lost),
+            known(gpu.max_pcie_link_width(), lost),
+        );
         let memory = known(gpu.memory_info(), lost).filter(|m| m.total > 0);
         let mut r = Reading {
             name: known(gpu.name(), lost),
@@ -119,11 +145,19 @@ impl Api for Library {
             core_mhz: known(gpu.clock_info(Clock::Graphics), lost).map(f64::from),
             mem_mhz: known(gpu.clock_info(Clock::Memory), lost).map(f64::from),
             temp: known(gpu.temperature(TemperatureSensor::Gpu), lost).map(f64::from),
-            procs: BTreeMap::new(),
+            pcie,
+            perf_state: known(gpu.performance_state(), lost).and_then(p_state),
+            ..Default::default()
         };
         if *lost || r == Reading::default() {
             return None;
         }
+        if self.traffic.get(id).is_none_or(|(at, _)| at.elapsed() >= TRAFFIC) {
+            let mut measure = |c| known(gpu.pcie_throughput(c), lost).map(|kb| kb as u64 * 1000);
+            let new = (measure(PcieUtilCounter::Receive), measure(PcieUtilCounter::Send));
+            self.traffic.insert(id.into(), (Instant::now(), new));
+        }
+        (r.pcie_in, r.pcie_out) = self.traffic[id].1;
         if procs {
             // A process that both draws and computes is in both lists, each time
             // with all of its memory.
@@ -139,6 +173,9 @@ impl Api for Library {
         }
         Some(r)
     }
+}
+fn p_state(p: PerformanceState) -> Option<u8> {
+    (p != PerformanceState::Unknown).then_some(p as u8)
 }
 /// Most errors only mean that the card doesn't have this reading.
 fn known<T>(result: Result<T, NvmlError>, lost: &mut bool) -> Option<T> {
@@ -467,6 +504,11 @@ mod tests {
             let later = w.poll(std::slice::from_ref(&card), false, t + STUCK * 2);
             assert_eq!(later["A"], State::Failed);
         }
+    }
+    #[test]
+    fn performance_states_are_numbered_and_may_be_unknown() {
+        use PerformanceState::*;
+        assert_eq!([Zero, Eight, Fifteen, Unknown].map(p_state), [Some(0), Some(8), Some(15), None]);
     }
     #[test]
     fn only_a_lost_card_is_a_failure() {

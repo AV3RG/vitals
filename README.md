@@ -51,6 +51,10 @@ Needs Linux with systemd, a recent stable Rust, and Node.js.
   NVML library (`libnvidia-ml.so.1`), which is only looked for when there is
   such a card. This has not been tested on real hardware yet. By process, only
   video memory is shown. `nouveau` is not supported.
+- The PCIe link of a GPU is the one to the machine, not one inside the card, and
+  is left out for integrated GPUs. It slows down when idle to save power. PCIe
+  traffic and the performance state (P0 is the fastest) are NVIDIA only; traffic
+  is measured for a moment every 5 seconds.
 - Reading an NVIDIA card keeps it awake. One that can power down when idle, as in
   many laptops, is therefore left unread for a minute once it has been idle for
   5 seconds, which shows as a gap in the graphs. While one NVIDIA card sleeps,
